@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional
+
+import typer
+import yaml
+
+from rsi.contract import export_json_schemas, load_adapter, load_evolve
+from rsi.ledger import LedgerStore
+from rsi.scheduler import Scheduler
+from rsi.versions import ArtifactRepo
+
+app = typer.Typer(name="rsi", help="Business-agnostic RSI control plane CLI.", no_args_is_help=True)
+
+
+@app.command("new-adapter")
+def new_adapter(
+    path: Path = typer.Argument(..., help="Directory to create the adapter skeleton in"),
+) -> None:
+    """Create a minimal adapter skeleton (adapter.yaml, evolve.yaml, artifact/, eval/, data/)."""
+    name = path.name.lower().replace("-", "_")
+    (path / "artifact").mkdir(parents=True, exist_ok=True)
+    (path / "eval").mkdir(parents=True, exist_ok=True)
+    (path / "data" / "sealed").mkdir(parents=True, exist_ok=True)
+
+    (path / "artifact" / "main.py").write_text("print('{}')\n", encoding="utf-8")
+    (path / "data" / "dev.jsonl").write_text(
+        json.dumps({"case_id": "c-001", "group": "default", "input": {}, "gold": {}}) + "\n",
+        encoding="utf-8",
+    )
+    (path / "data" / "holdout.jsonl").write_text(
+        json.dumps({"case_id": "h-001", "group": "default", "input": {}, "gold": {}}) + "\n",
+        encoding="utf-8",
+    )
+    (path / "data" / "cases.jsonl").write_text(
+        json.dumps({"case_id": "c-001", "group": "default", "weight": 1.0}) + "\n",
+        encoding="utf-8",
+    )
+    (path / "adapter.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": name,
+                "artifact": {"root": "artifact/", "entry": "artifact/main.py"},
+                "mutable": ["artifact/main.py"],
+                "evaluate": {
+                    "image": f"rsi-eval-{name}:2026.12.13",
+                    "command": [
+                        "python3",
+                        "/eval/main.py",
+                        "--split",
+                        "{split}",
+                        "--manifest",
+                        "{manifest}",
+                        "--out",
+                        "{out}",
+                        "--repeats",
+                        "{repeats}",
+                        "--split-name",
+                        "{split_name}",
+                    ],
+                    "network": "none",
+                    "timeout": 300,
+                },
+                "splits": {"dev": "data/dev.jsonl", "holdout": "data/holdout.jsonl"},
+                "manifest": "data/cases.jsonl",
+                "score": {"primary": "score", "fields": ["score"]},
+                "noise": {"repeats": 1, "sigma": 0.005},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (path / "evolve.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "adapter": name,
+                "algo": "hill_climb",
+                "improver": {"kind": "antigravity", "timeout": 300},
+                "budget": {"rounds": 20, "candidates_per_round": 1, "max_cost_usd": 50.0},
+                "gate": {
+                    "require_strict_improvement": True,
+                    "min_delta": 0.015,
+                    "no_regression": {"per_sample": True, "tolerance": 0.02},
+                    "holdout": {"every": 1, "accept_if": ">= champion - 0.003"},
+                },
+                "sealed": {"report_only": True},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    typer.echo(f"created adapter skeleton at {path}")
+
+
+@app.command("init")
+def init_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Initialize managed artifact git repo and ledger for an adapter."""
+    cfg = load_adapter(adapter / "adapter.yaml")
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    repo = ArtifactRepo(state_dir=st, artifact_source=(adapter / cfg.artifact.root).resolve())
+    seed_sha = repo.ensure_initialized()
+    LedgerStore(st)
+    typer.echo(f"initialized {cfg.name} (seed={seed_sha[:7]}, state={st})")
+
+
+@app.command("validate")
+def validate_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    export_schemas: Optional[Path] = typer.Option(None, "--export-schemas", help="Optional dir to write JSON Schemas"),
+) -> None:
+    """Validate adapter.yaml and evolve.yaml contracts."""
+    ad = load_adapter(adapter / "adapter.yaml")
+    ev = load_evolve(adapter / "evolve.yaml")
+    if export_schemas is not None:
+        export_json_schemas(export_schemas)
+    typer.echo(f"ok  adapter={ad.name}  algo={ev.algo}  primary={ad.score.primary}")
+
+
+@app.command("baseline")
+def baseline_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Run baseline evaluation without invoking the improver."""
+    sched = Scheduler(adapter, state_dir=state_dir)
+    rec = sched.run_baseline()
+    primary = sched.adapter.score.primary
+    dev_s = rec.scores.get("dev", {}).get(primary, 0.0)
+    ho_s = rec.scores.get("holdout", {}).get(primary, 0.0)
+    typer.echo(f"baseline  dev {dev_s:.4f}  holdout {ho_s:.4f}  repeats {sched.adapter.noise.repeats}")
+
+
+@app.command("run")
+def run_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    rounds: Optional[int] = typer.Option(None, "--rounds", help="Target total rounds"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Execute RSI improvement rounds (resumes cleanly after interruption)."""
+    sched = Scheduler(adapter, state_dir=state_dir)
+    recs = sched.run_rounds(rounds=rounds)
+    primary = sched.adapter.score.primary
+    for r in recs:
+        dev_s = r.scores.get("dev", {}).get(primary)
+        ho_s = r.scores.get("holdout", {}).get(primary)
+        dev_str = f"{dev_s:.4f}" if dev_s is not None else "-"
+        ho_str = f"{ho_s:.4f}" if ho_s is not None else "-"
+        typer.echo(f"{r.round}  files={r.diff.files}  dev={dev_str}  holdout={ho_str}  {r.gate.decision}")
+
+
+@app.command("status")
+def status_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Show current champion, round count, and cost summary."""
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    ledger = LedgerStore(st)
+    recs = ledger.list_records()
+    champ_round, champ_sha = ledger.replay_champion()
+    promotes = sum(1 for r in recs if r.gate.decision == "promote")
+    typer.echo(
+        f"rounds={len([r for r in recs if r.round != 'seed'])}  "
+        f"promotes={promotes}  champion={champ_round} ({(champ_sha or '')[:7]})  "
+        f"cost_usd={ledger.total_cost_usd():.4f}"
+    )
+
+
+@app.command("promote")
+def promote_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    round_id: str = typer.Option(..., "--round", help="Round ID to manually promote as champion"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Manually point champion tag to a recorded round's commit."""
+    cfg = load_adapter(adapter / "adapter.yaml")
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    ledger = LedgerStore(st)
+    rec = ledger.get_record(round_id)
+    if rec is None or not rec.diff.sha:
+        typer.echo(f"error: round {round_id} not found or has no commit sha", err=True)
+        raise typer.Exit(code=1)
+    repo = ArtifactRepo(state_dir=st, artifact_source=(adapter / cfg.artifact.root).resolve())
+    repo.set_champion(rec.diff.sha)
+    typer.echo(f"promoted {round_id} ({rec.diff.sha[:7]})")
+
+
+@app.command("report")
+def report_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Print JSON summary of all ledger records and replayed champion."""
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    ledger = LedgerStore(st)
+    champ_round, champ_sha = ledger.replay_champion()
+    payload = {
+        "champion_round": champ_round,
+        "champion_sha": champ_sha,
+        "total_cost_usd": ledger.total_cost_usd(),
+        "records": [r.model_dump() for r in ledger.list_records()],
+    }
+    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
