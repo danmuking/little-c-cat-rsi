@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ImproverSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["mock", "antigravity"] = "antigravity"
+    command: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    timeout: int = Field(default=300, gt=0)
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class BudgetSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rounds: int = Field(default=20, ge=1)
+    candidates_per_round: int = Field(default=1, ge=1)
+    max_cost_usd: float = Field(default=100.0, ge=0.0)
+
+    @field_validator("candidates_per_round")
+    @classmethod
+    def _m0_m1_single_candidate(cls, v: int) -> int:
+        if v != 1:
+            raise ValueError("M0-M1 enforces budget.candidates_per_round == 1")
+        return v
+
+
+class NoRegressionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    per_sample: bool = True
+    tolerance: float = Field(default=0.02, ge=0.0)
+
+
+class HoldoutGateSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    every: int = Field(default=1, ge=1)
+    accept_if: str = ">= champion - 0.003"
+
+    @field_validator("every")
+    @classmethod
+    def _m0_m1_every_one(cls, v: int) -> int:
+        if v != 1:
+            raise ValueError("M0-M1 enforces gate.holdout.every == 1")
+        return v
+
+
+class GateSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    require_strict_improvement: bool = True
+    min_delta: float | None = Field(default=None, ge=0.0)
+    no_regression: NoRegressionSpec = Field(default_factory=NoRegressionSpec)
+    holdout: HoldoutGateSpec = Field(default_factory=HoldoutGateSpec)
+
+
+class SealedSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_only: bool = True
+
+
+class EvolveConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    adapter: str
+    algo: str = "hill_climb"
+    improver: ImproverSpec = Field(default_factory=ImproverSpec)
+    budget: BudgetSpec = Field(default_factory=BudgetSpec)
+    gate: GateSpec = Field(default_factory=GateSpec)
+    sealed: SealedSpec = Field(default_factory=SealedSpec)
+
+    def effective_min_delta(self, *, sigma: float) -> float:
+        if self.gate.min_delta is not None:
+            return self.gate.min_delta
+        return 3.0 * sigma
+
+
+def load_evolve(path: Path) -> EvolveConfig:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"evolve config must be a YAML mapping: {path}")
+    return EvolveConfig.model_validate(raw)
