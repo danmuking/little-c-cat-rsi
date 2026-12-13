@@ -1,0 +1,37 @@
+name: log_parse
+artifact:
+  root: artifact/
+  entry: artifact/parser.py
+  smoke_command: ["python3", "-c", "import py_compile; py_compile.compile('/workspace/candidate/parser.py', cfile='/tmp/parser.pyc', doraise=True)"]
+mutable:
+  - artifact/patterns.yml
+  - artifact/parser.py
+evaluate:
+  image: rsi-eval-logparse:2026.12.13
+  command:
+    - python3
+    - /eval/main.py
+    - --split
+    - "{split}"
+    - --manifest
+    - "{manifest}"
+    - --out
+    - "{out}"
+    - --repeats
+    - "{repeats}"
+    - --split-name
+    - "{split_name}"
+  network: none
+  timeout: 120
+splits:
+  dev: data/dev.jsonl
+  holdout: data/holdout.jsonl
+  sealed: data/sealed/sealed.jsonl
+manifest: data/cases.jsonl
+score:
+  primary: field_f1
+  fields: [field_f1, exact_match]
+failure_codes: [missing, wrong, parse_error, runtime_error]
+noise:
+  repeats: 3
+  sigma: 0.005

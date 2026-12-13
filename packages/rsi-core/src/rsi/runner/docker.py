@@ -73,6 +73,10 @@ class DockerRunner:
             str(adapter.evaluate.pids_limit),
             "--tmpfs",
             "/tmp:rw,nosuid,size=256m",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            "PYTHONPYCACHEPREFIX=/tmp/pycache",
         ]
 
     def run_build(
@@ -214,7 +218,12 @@ class DockerRunner:
                 "repeats": str(adapter.noise.repeats),
                 "split_name": split_name,
             }
-            expanded_cmd = [tok.format(**placeholders) for tok in adapter.evaluate.command]
+            expanded_cmd = []
+            for tok in adapter.evaluate.command:
+                out_tok = tok
+                for k, v in placeholders.items():
+                    out_tok = out_tok.replace("{" + k + "}", v)
+                expanded_cmd.append(out_tok)
 
             cmd = [
                 *self._base_docker_args(round_id, adapter),

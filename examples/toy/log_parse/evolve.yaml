@@ -1,0 +1,20 @@
+adapter: log_parse
+algo: hill_climb
+improver:
+  kind: mock
+  timeout: 60
+budget:
+  rounds: 20
+  candidates_per_round: 1
+  max_cost_usd: 50.0
+gate:
+  require_strict_improvement: true
+  min_delta: 0.015
+  no_regression:
+    per_sample: true
+    tolerance: 0.02
+  holdout:
+    every: 1
+    accept_if: ">= champion - 0.003"
+sealed:
+  report_only: true

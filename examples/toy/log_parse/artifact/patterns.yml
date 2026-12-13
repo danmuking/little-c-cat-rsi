@@ -1,0 +1,4 @@
+# Baseline patterns: only nginx and api groups are matched initially
+patterns:
+  - '^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+\[(?P<level>[A-Z]+)\]\s+nginx:(?P<service>[a-z0-9_-]+)\s+status=(?P<code>\d{3})'
+  - '^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+level=(?P<level>[A-Z]+)\s+svc=(?P<service>[a-z0-9_-]+)\s+code=(?P<code>[A-Z0-9_-]+)'
