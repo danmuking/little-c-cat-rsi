@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from rsi.algo import load_algo
+from rsi.algo import ExperienceStore, Harness2Algo, ProbeCandidate, load_algo
 from rsi.contract import (
     AdapterConfig,
     CostInfo,
@@ -171,7 +171,10 @@ class Scheduler:
 
             round_id = resumed_round_id or self.ledger.next_round_id()
             resumed_round_id = None
-            rec = self._execute_round(round_id)
+            if isinstance(self.algo, Harness2Algo):
+                rec = self._execute_harness2_round(round_id)
+            else:
+                rec = self._execute_round(round_id)
             produced.append(rec)
 
         return produced
@@ -391,3 +394,286 @@ class Scheduler:
             self.ledger.mark_checkpoint_done(round_id)
         tracer.emit("record_promote", "recorded", decision=gate.decision, reason=gate.reason)
         return record
+
+    def _execute_harness2_round(self, round_id: str) -> LedgerRecord:
+        assert isinstance(self.algo, Harness2Algo)
+        t0 = time.monotonic()
+        trace_rel = f"runs/{round_id}/trace.jsonl"
+        tracer = RoundTracer(self.state_dir / trace_rel)
+        seed_sha = self.repo.resolve_ref("seed")
+
+        records = self.ledger.list_records()
+        parent_sha = self.algo.select_parent(records, seed_sha)
+        parent_round = "seed"
+        for r in reversed(records):
+            if r.diff.sha == parent_sha:
+                parent_round = r.round
+                break
+
+        self.ledger.save_checkpoint(round_id, "select", status="running", parent_ref=parent_sha)
+        tracer.emit("select", "harness2_parent_selected", parent_round=parent_round, parent_sha=parent_sha)
+
+        champ_dev, champ_holdout = self._load_champion_scores()
+        primary = self.adapter.score.primary
+        exp_store = ExperienceStore(
+            self.state_dir / "EXPERIENCE.md",
+            max_chars=self.evolve.harness2.experience_max_chars,
+        )
+        evidence = build_evidence_bundle(champ_dev, self.adapter, parent_round=parent_round)
+        evidence_path = self.state_dir / "runs" / round_id / "evidence.json"
+        evidence_path.parent.mkdir(parents=True, exist_ok=True)
+        evidence_path.write_text(evidence.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+        dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
+        dev_ref = dev_data_path if dev_data_path.exists() else None
+        k = self.evolve.budget.candidates_per_round
+        perspectives = self.evolve.harness2.perspectives or ["general_improvement"]
+
+        total_usd = 0.0
+        saw_usd = False
+        total_tokens = 0
+        saw_tokens = False
+        improver_info: ImproverInfo | None = None
+        probes: list[ProbeCandidate] = []
+        created_worktrees: list[str] = []
+
+        try:
+            # Stage 2-5 (Propose + Probe × K on dev ONLY — never holdout!)
+            self.ledger.save_checkpoint(round_id, "improve", parent_ref=parent_sha)
+            for idx in range(1, k + 1):
+                label = f"cand-{idx}"
+                wt_id = f"{round_id}-{label}"
+                perspective = perspectives[(idx - 1) % len(perspectives)]
+                wt = self.repo.create_worktree(wt_id, parent_sha)
+                created_worktrees.append(wt_id)
+
+                prompt = self.algo.build_propose_prompt(
+                    round_id=round_id,
+                    candidate_label=label,
+                    perspective=perspective,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=evidence_path,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                    dev_data_path=dev_ref,
+                )
+                ctx = ImproveContext(
+                    round_id=round_id,
+                    worktree=wt,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=evidence_path,
+                    dev_data_path=dev_ref,
+                    timeout_s=self.evolve.improver.timeout,
+                    prompt_override=prompt,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                    candidate_label=label,
+                )
+                imp_res = self.improver.improve(ctx)
+                improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
+                if imp_res.usd is not None:
+                    total_usd += imp_res.usd
+                    saw_usd = True
+                if imp_res.tokens is not None:
+                    total_tokens += imp_res.tokens
+                    saw_tokens = True
+                tracer.emit("propose", "completed", label=label, perspective=perspective, status=imp_res.status, summary=imp_res.summary)
+
+                if imp_res.status != "ok":
+                    continue
+
+                diff_check = self.repo.validate_mutable_diff(
+                    wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+                )
+                if not diff_check.ok or not diff_check.files:
+                    tracer.emit("validate", "probe_rejected", label=label, ok=diff_check.ok, violations=diff_check.violations)
+                    continue
+
+                cand_sha = self.repo.commit_candidate(wt, f"rsi: harness2 {round_id} {label}")
+                diff_summary = DiffSummary(
+                    files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=cand_sha
+                )
+
+                build_res = self.runner.run_build(wt_id, wt, self.adapter)
+                if not build_res.ok:
+                    tracer.emit("build", "probe_failed", label=label, exit_code=build_res.exit_code)
+                    continue
+
+                dev_res = self.runner.run_eval(
+                    wt_id, wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=build_res.build_dir
+                )
+                if not dev_res.ok or dev_res.report is None:
+                    tracer.emit("probe", "eval_invalid", label=label, reason=dev_res.reason)
+                    continue
+                self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in dev_res.report.cases])
+
+                probes.append(
+                    ProbeCandidate(
+                        label=label,
+                        perspective=perspective,
+                        sha=cand_sha,
+                        diff=diff_summary,
+                        summary=imp_res.summary,
+                        dev_report=dev_res.report,
+                        probe_traces=dev_res.probe_traces,
+                        build_dir=build_res.build_dir,
+                        image_digest=dev_res.image_digest,
+                    )
+                )
+                tracer.emit("probe", "scored", label=label, dev_score=dev_res.report.scores[primary])
+
+            if not probes:
+                return self._finalize(
+                    round_id, parent_round, DiffSummary(), {},
+                    GateDecision(decision="no_change", reason="harness2: no valid probe candidates"),
+                    improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                    time.monotonic() - t0, "", trace_rel, tracer,
+                )
+
+            best_probe = max(probes, key=lambda p: p.dev_report.scores[primary])
+            selected = best_probe
+
+            # Compose stage (contrastive synthesis when >= 2 valid probes)
+            if len(probes) >= 2 and self.evolve.harness2.compose:
+                self.ledger.save_checkpoint(round_id, "compose", parent_ref=parent_sha)
+                compose_ev_path = self.algo.write_compose_evidence(
+                    self.state_dir / "runs" / round_id / "compose_evidence.json",
+                    round_id=round_id,
+                    primary_metric=primary,
+                    champion_score=champ_dev.scores[primary],
+                    probes=probes,
+                )
+                comp_wt_id = f"{round_id}-composed"
+                comp_wt = self.repo.create_worktree(comp_wt_id, parent_sha)
+                created_worktrees.append(comp_wt_id)
+
+                comp_prompt = self.algo.build_compose_prompt(
+                    round_id=round_id,
+                    mutable_paths=list(self.adapter.mutable),
+                    compose_evidence_path=compose_ev_path,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                )
+                comp_ctx = ImproveContext(
+                    round_id=round_id,
+                    worktree=comp_wt,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=compose_ev_path,
+                    dev_data_path=dev_ref,
+                    timeout_s=self.evolve.improver.timeout,
+                    prompt_override=comp_prompt,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                    candidate_label="composed",
+                )
+                comp_res = self.improver.improve(comp_ctx)
+                if comp_res.usd is not None:
+                    total_usd += comp_res.usd
+                    saw_usd = True
+                if comp_res.tokens is not None:
+                    total_tokens += comp_res.tokens
+                    saw_tokens = True
+
+                if comp_res.status == "ok":
+                    comp_diff = self.repo.validate_mutable_diff(
+                        comp_wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+                    )
+                    if comp_diff.ok and comp_diff.files:
+                        comp_sha = self.repo.commit_candidate(comp_wt, f"rsi: harness2 {round_id} composed")
+                        comp_build = self.runner.run_build(comp_wt_id, comp_wt, self.adapter)
+                        if comp_build.ok:
+                            comp_eval = self.runner.run_eval(
+                                comp_wt_id, comp_wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=comp_build.build_dir
+                            )
+                            if comp_eval.ok and comp_eval.report is not None:
+                                self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in comp_eval.report.cases])
+                                comp_score = comp_eval.report.scores[primary]
+                                best_score = best_probe.dev_report.scores[primary]
+                                tracer.emit("compose", "scored", composed_score=comp_score, best_probe_score=best_score)
+                                if comp_score >= best_score:
+                                    selected = ProbeCandidate(
+                                        label="composed",
+                                        perspective="composed",
+                                        sha=comp_sha,
+                                        diff=DiffSummary(
+                                            files=len(comp_diff.files),
+                                            added=comp_diff.added,
+                                            removed=comp_diff.removed,
+                                            sha=comp_sha,
+                                        ),
+                                        summary=comp_res.summary,
+                                        dev_report=comp_eval.report,
+                                        probe_traces=comp_eval.probe_traces,
+                                        build_dir=comp_build.build_dir,
+                                        image_digest=comp_eval.image_digest,
+                                    )
+                                else:
+                                    tracer.emit("compose", "monotonic_fallback", fallback_to=best_probe.label)
+
+            # Stage 6: dev gate
+            self.ledger.save_checkpoint(round_id, "gate", parent_ref=parent_sha, candidate_sha=selected.sha)
+            dev_gate = evaluate_dev_gate(selected.dev_report, champ_dev, self.adapter, self.evolve)
+            tracer.emit("gate", "dev_decision", selected=selected.label, decision=dev_gate.decision, delta=dev_gate.delta)
+            if dev_gate.decision != "promote":
+                self.repo.tag_round(round_id, selected.sha)
+                return self._finalize(
+                    round_id, parent_round, selected.diff, {"dev": selected.dev_report.scores}, dev_gate,
+                    improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                    time.monotonic() - t0, selected.image_digest, trace_rel, tracer,
+                )
+
+            # Stage 7: evaluate holdout (ONLY after dev gate passes!)
+            self.ledger.save_checkpoint(round_id, "evaluate_holdout", parent_ref=parent_sha, candidate_sha=selected.sha)
+            sel_wt_id = f"{round_id}-{selected.label}"
+            sel_wt = self.state_dir / "worktrees" / sel_wt_id
+            holdout_res = self.runner.run_eval(
+                round_id, sel_wt, self.adapter, self.adapter_dir, split_name="holdout", build_dir=selected.build_dir
+            )
+            if not holdout_res.ok or holdout_res.report is None:
+                return self._finalize(
+                    round_id, parent_round, selected.diff, {"dev": selected.dev_report.scores},
+                    GateDecision(decision="eval_invalid", reason=f"holdout: {holdout_res.reason}"),
+                    improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                    time.monotonic() - t0, selected.image_digest, trace_rel, tracer,
+                )
+            self.ledger.verify_or_store_case_ids("holdout", [c.case_id for c in holdout_res.report.cases])
+
+            holdout_gate = evaluate_holdout_gate(
+                holdout_res.report.scores[primary],
+                champ_holdout.scores[primary],
+                self.evolve.gate.holdout.accept_if,
+            )
+            scores_payload = {"dev": selected.dev_report.scores, "holdout": holdout_res.report.scores}
+            if holdout_gate.decision != "promote":
+                self.repo.tag_round(round_id, selected.sha)
+                exp_store.append_lesson(
+                    round_id=round_id,
+                    decision="overfit",
+                    delta=dev_gate.delta,
+                    summary=f"Avoid overfit ({selected.label}): {selected.summary}",
+                )
+                return self._finalize(
+                    round_id, parent_round, selected.diff, scores_payload, holdout_gate,
+                    improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                    time.monotonic() - t0, selected.image_digest, trace_rel, tracer,
+                )
+
+            # Stage 8: record / promote + Experience Extraction
+            self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent_sha, candidate_sha=selected.sha)
+            final_gate = GateDecision(decision="promote", reason=f"harness2_{selected.label}", delta=dev_gate.delta)
+            record = self._finalize(
+                round_id, parent_round, selected.diff, scores_payload, final_gate,
+                improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                time.monotonic() - t0, selected.image_digest, trace_rel, tracer,
+                mark_done=False,
+            )
+            self._save_champion_scores(selected.dev_report, holdout_res.report)
+            self.repo.tag_round(round_id, selected.sha)
+            self.repo.set_champion(selected.sha)
+            exp_store.append_lesson(
+                round_id=round_id,
+                decision="promote",
+                delta=dev_gate.delta,
+                summary=f"Promoted ({selected.label}): {selected.summary}",
+            )
+            self.ledger.mark_checkpoint_done(round_id)
+            return record
+        finally:
+            for wt_id in created_worktrees:
+                self.repo.remove_worktree(wt_id)

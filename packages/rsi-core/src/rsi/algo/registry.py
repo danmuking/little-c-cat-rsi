@@ -3,12 +3,15 @@ from __future__ import annotations
 import importlib
 
 from rsi.algo.base import Algo
+from rsi.algo.harness2 import Harness2Algo
 from rsi.algo.hill_climb import HillClimbAlgo
 
 
 def load_algo(spec: str) -> Algo:
     if spec == "hill_climb":
         return HillClimbAlgo()
+    if spec == "harness2":
+        return Harness2Algo()
     if spec.startswith("custom:"):
         target = spec[len("custom:") :]
         module_name, _, attr_name = target.rpartition(".")
