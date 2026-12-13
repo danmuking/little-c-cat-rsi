@@ -23,6 +23,7 @@ class ArtifactSpec(BaseModel):
 class EvaluateSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    runner: Literal["docker", "external_harness"] = "docker"
     image: str
     command: list[str]
     network: Literal["none"] = "none"

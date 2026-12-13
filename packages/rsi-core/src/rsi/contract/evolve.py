@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _ACCEPT_IF_RE = re.compile(
     r"^\s*(>=|<=|>|<)\s*"
@@ -17,10 +17,15 @@ _ACCEPT_IF_RE = re.compile(
 class ImproverSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["mock", "antigravity"] = "antigravity"
+    kind: Literal["mock", "antigravity", "piagent"] = "antigravity"
     command: str | None = None
     model: str | None = None
     effort: str | None = None
+    base_url: str | None = None
+    base_url_env: str = "MODEL_BASE_URL"
+    api_key_env: str = "MODEL_API_KEY"
+    model_env: str = "MODEL_NAME"
+    provider: str = "openai-compat"
     timeout: int = Field(default=300, gt=0)
     extra: dict[str, Any] = Field(default_factory=dict)
 
@@ -29,15 +34,23 @@ class BudgetSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rounds: int = Field(default=20, ge=1)
-    candidates_per_round: int = Field(default=1, ge=1)
+    candidates_per_round: int = Field(default=1, ge=1, le=8)
     max_cost_usd: float = Field(default=100.0, ge=0.0)
 
-    @field_validator("candidates_per_round")
-    @classmethod
-    def _m0_m1_single_candidate(cls, v: int) -> int:
-        if v != 1:
-            raise ValueError("M0-M1 enforces budget.candidates_per_round == 1")
-        return v
+
+class Harness2Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    probe_concurrency: int = Field(default=1, ge=1, le=8)
+    compose: bool = True
+    experience_max_chars: int = Field(default=12000, ge=500)
+    perspectives: list[str] = Field(
+        default_factory=lambda: [
+            "planning_and_decomposition",
+            "tooling_and_verification",
+            "error_recovery_and_guardrails",
+        ]
+    )
 
 
 class NoRegressionSpec(BaseModel):
@@ -94,8 +107,15 @@ class EvolveConfig(BaseModel):
     algo: str = "hill_climb"
     improver: ImproverSpec = Field(default_factory=ImproverSpec)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
+    harness2: Harness2Spec = Field(default_factory=Harness2Spec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
+
+    @model_validator(mode="after")
+    def _validate_algo_budget(self) -> EvolveConfig:
+        if self.algo == "hill_climb" and self.budget.candidates_per_round != 1:
+            raise ValueError("hill_climb enforces budget.candidates_per_round == 1; use algo: harness2 for multi-candidate rounds")
+        return self
 
     def effective_min_delta(self, *, sigma: float) -> float:
         if self.gate.min_delta is not None:
