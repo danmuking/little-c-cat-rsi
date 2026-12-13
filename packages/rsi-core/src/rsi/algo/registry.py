@@ -1,0 +1,20 @@
+from __future__ import annotations
+
+import importlib
+
+from rsi.algo.base import Algo
+from rsi.algo.hill_climb import HillClimbAlgo
+
+
+def load_algo(spec: str) -> Algo:
+    if spec == "hill_climb":
+        return HillClimbAlgo()
+    if spec.startswith("custom:"):
+        target = spec[len("custom:") :]
+        module_name, _, attr_name = target.rpartition(".")
+        if not module_name or not attr_name:
+            raise ValueError(f"invalid custom algo path: {spec}")
+        mod = importlib.import_module(module_name)
+        cls_or_obj = getattr(mod, attr_name)
+        return cls_or_obj() if callable(cls_or_obj) else cls_or_obj
+    raise ValueError(f"unknown algo: {spec}")
