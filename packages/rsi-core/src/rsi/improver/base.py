@@ -13,6 +13,9 @@ class ImproveContext:
     evidence_path: Path
     dev_data_path: Path | None
     timeout_s: int = 300
+    prompt_override: str | None = None
+    experience_path: Path | None = None
+    candidate_label: str = ""
 
 
 @dataclass(frozen=True)

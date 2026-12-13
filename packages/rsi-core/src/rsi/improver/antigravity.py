@@ -11,12 +11,16 @@ from rsi.improver.base import ImproveContext, ImproveResult
 
 
 def _build_prompt(ctx: ImproveContext) -> str:
+    if ctx.prompt_override:
+        return ctx.prompt_override
     mutable_list = ", ".join(ctx.mutable_paths)
     lines = [
         f"You are improving an RSI artifact in round {ctx.round_id}.",
         f"You may ONLY edit files matching these mutable paths: {mutable_list}.",
         f"Read the failure evidence bundle at: {ctx.evidence_path}",
     ]
+    if ctx.experience_path is not None and ctx.experience_path.exists():
+        lines.append(f"Read accumulated lessons (read-only) at: {ctx.experience_path}")
     if ctx.dev_data_path is not None:
         lines.append(f"You may inspect dev split examples (read-only) at: {ctx.dev_data_path}")
     lines.append(
