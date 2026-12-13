@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -14,6 +15,30 @@ from rsi.runner.docker import BuildResult, EvalRunResult
 
 def _reject_constant(val: str) -> None:
     raise ValueError(f"non-finite JSON constant rejected: {val}")
+
+
+def _run_with_pg_timeout(
+    cmd: list[str], *, cwd: Path, timeout: int, env: dict[str, str] | None = None
+) -> tuple[int, str, str, bool]:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return proc.returncode, stdout, stderr, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = proc.communicate()
+        return 124, stdout, stderr, True
 
 
 class ExternalHarnessRunner:
@@ -50,16 +75,12 @@ class ExternalHarnessRunner:
         stdouts: list[str] = []
         stderrs: list[str] = []
         for subcmd in commands:
-            try:
-                proc = subprocess.run(
-                    subcmd,
-                    cwd=str(worktree.resolve()),
-                    capture_output=True,
-                    text=True,
-                    timeout=adapter.evaluate.timeout,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
+            rc, out_s, err_s, timed_out = _run_with_pg_timeout(
+                subcmd, cwd=worktree.resolve(), timeout=adapter.evaluate.timeout
+            )
+            stdouts.append(out_s)
+            stderrs.append(err_s)
+            if timed_out:
                 return BuildResult(
                     ok=False,
                     exit_code=124,
@@ -68,12 +89,10 @@ class ExternalHarnessRunner:
                     stderr="external build/smoke timed out",
                     wall_s=time.monotonic() - t0,
                 )
-            stdouts.append(proc.stdout)
-            stderrs.append(proc.stderr)
-            if proc.returncode != 0:
+            if rc != 0:
                 return BuildResult(
                     ok=False,
-                    exit_code=proc.returncode,
+                    exit_code=rc,
                     build_dir=build_dir,
                     stdout="\n".join(stdouts),
                     stderr="\n".join(stderrs),
@@ -146,17 +165,10 @@ class ExternalHarnessRunner:
             expanded_cmd.append(out_tok)
             idx += 1
 
-        try:
-            proc = subprocess.run(
-                expanded_cmd,
-                cwd=str(adapter_dir.resolve()),
-                capture_output=True,
-                text=True,
-                timeout=adapter.evaluate.timeout,
-                check=False,
-                env=dict(os.environ),
-            )
-        except subprocess.TimeoutExpired:
+        rc, _out_s, err_s, timed_out = _run_with_pg_timeout(
+            expanded_cmd, cwd=adapter_dir.resolve(), timeout=adapter.evaluate.timeout, env=dict(os.environ)
+        )
+        if timed_out:
             return EvalRunResult(
                 ok=False,
                 reason=f"external harness timed out after {adapter.evaluate.timeout}s",
@@ -167,15 +179,15 @@ class ExternalHarnessRunner:
             )
 
         wall_s = time.monotonic() - t0
-        if proc.returncode != 0:
+        if rc != 0:
             return EvalRunResult(
                 ok=False,
-                reason=f"external harness exited with non-zero exit code {proc.returncode}",
+                reason=f"external harness exited with non-zero exit code {rc}",
                 report=None,
-                exit_code=proc.returncode,
+                exit_code=rc,
                 image_digest=adapter.evaluate.image,
                 wall_s=wall_s,
-                stderr=proc.stderr,
+                stderr=err_s,
             )
 
         if not score_file.is_file():
@@ -183,10 +195,10 @@ class ExternalHarnessRunner:
                 ok=False,
                 reason="external harness did not produce score.json",
                 report=None,
-                exit_code=proc.returncode,
+                exit_code=rc,
                 image_digest=adapter.evaluate.image,
                 wall_s=wall_s,
-                stderr=proc.stderr,
+                stderr=err_s,
             )
 
         try:
@@ -202,10 +214,10 @@ class ExternalHarnessRunner:
                 ok=False,
                 reason=f"score validation failed: {exc}",
                 report=None,
-                exit_code=proc.returncode,
+                exit_code=rc,
                 image_digest=adapter.evaluate.image,
                 wall_s=wall_s,
-                stderr=proc.stderr,
+                stderr=err_s,
             )
 
         probe_traces: dict[str, Any] | None = None
@@ -225,7 +237,7 @@ class ExternalHarnessRunner:
             exit_code=0,
             image_digest=adapter.evaluate.image,
             wall_s=wall_s,
-            stderr=proc.stderr,
+            stderr=err_s,
             probe_traces=probe_traces,
         )
 

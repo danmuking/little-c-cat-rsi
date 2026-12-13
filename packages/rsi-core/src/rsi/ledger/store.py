@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from rsi.contract import LedgerRecord
+from rsi.ledger.trace import collect_secret_values, redact_text
 
 _ROUND_RE = re.compile(r"^r-(\d+)$")
 
@@ -117,7 +118,8 @@ class LedgerStore:
         )
 
     def record_round(self, record: LedgerRecord) -> None:
-        payload_line = record.model_dump_json()
+        secrets = collect_secret_values()
+        payload_line = redact_text(record.model_dump_json(), secrets)
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(

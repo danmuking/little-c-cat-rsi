@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from rsi.improver.base import ImproveContext, ImproveResult
+from rsi.ledger.trace import collect_secret_values, redact_obj, redact_text
 
 
 def _build_prompt(ctx: ImproveContext) -> str:
@@ -126,21 +127,23 @@ class AntigravityImprover:
             )
 
         wall_s = time.monotonic() - t0
+        secrets = collect_secret_values()
+        safe_stderr = redact_text(stderr.strip(), secrets)
         raw_output: dict[str, Any] | None = None
         if stdout.strip():
             try:
                 parsed = json.loads(stdout)
                 if isinstance(parsed, dict):
-                    raw_output = parsed
+                    raw_output = redact_obj(parsed, secrets)
             except json.JSONDecodeError:
-                raw_output = {"raw_stdout": stdout[:4000]}
+                raw_output = {"raw_stdout": redact_text(stdout[:4000], secrets)}
 
         if proc.returncode != 0:
             return ImproveResult(
                 status="error",
                 agent=self.name,
                 version=self.version,
-                summary=f"agy exited with {proc.returncode}: {stderr.strip()[:300]}",
+                summary=f"agy exited with {proc.returncode}: {safe_stderr[:300]}",
                 wall_s=wall_s,
                 raw_output=raw_output,
             )
@@ -149,7 +152,7 @@ class AntigravityImprover:
             status="ok",
             agent=self.name,
             version=self.version,
-            summary=_extract_summary(raw_output) if raw_output else "agy ok",
+            summary=redact_text(_extract_summary(raw_output) if raw_output else "agy ok", secrets),
             wall_s=wall_s,
             tokens=_extract_tokens(raw_output) if raw_output else None,
             usd=_extract_cost_usd(raw_output) if raw_output else None,

@@ -106,6 +106,35 @@ def convert_wb_results_to_score_report(
     return score_report, probe_traces
 
 
+def parse_harbor_results(results_dir: Path) -> dict[str, dict[str, Any]]:
+    """Parse Harbor / WorkBuddy Bench TrialResult JSON files (handles <task>__<hash>/result.json and null rewards)."""
+    parsed: dict[str, dict[str, Any]] = {}
+    for summary_file in results_dir.rglob("result.json"):
+        data = json.loads(summary_file.read_text(encoding="utf-8"))
+        raw_parent = summary_file.parent.name
+        tid = str(data.get("task_name") or data.get("task_id") or raw_parent.split("__", 1)[0])
+
+        reward_val: float | None = None
+        verifier = data.get("verifier_result")
+        if isinstance(verifier, dict):
+            rewards = verifier.get("rewards")
+            if isinstance(rewards, dict) and isinstance(rewards.get("reward"), (int, float)):
+                reward_val = float(rewards["reward"])
+        if reward_val is None and isinstance(data.get("reward"), (int, float)):
+            reward_val = float(data["reward"])
+
+        passed = bool(data.get("passed")) or (reward_val is not None and reward_val >= 1.0)
+        parsed[tid] = {
+            "passed": passed,
+            "timed_out": bool(data.get("timed_out", False)),
+            "steps": float(data.get("steps") or 0),
+            "tool_calls": int(data.get("tool_calls") or 0),
+            "summary": str(data.get("summary") or ""),
+            "error_tail": str(data.get("error") or "")[-300:],
+        }
+    return parsed
+
+
 def _run_workbuddy_bench_live(
     *,
     wb_root: Path,
@@ -113,55 +142,64 @@ def _run_workbuddy_bench_live(
     candidate_dir: Path,
     out_dir: Path,
 ) -> dict[str, dict[str, Any]]:
-    """Invoke Tencent/workbuddy-bench with generated Pi Agent harness & model_connection: local_proxy."""
-    harness_yaml = generate_wb_harness_yaml(
-        candidate_dir=candidate_dir,
-        out_path=out_dir / "wb_harness.yaml",
-    )
+    """Invoke Tencent/workbuddy-bench via its native 4-layer config slugs (`--job <slug>`)."""
+    slug = f"rsi_{out_dir.name}_{os.getpid()}"
     model_name = os.environ.get("MODEL_NAME", "hy4")
-    job_yaml = out_dir / "wb_job.yaml"
-    job_doc = {
-        "model": {
-            "name": model_name,
-            "protocols": ["openai"],
-            "backend_url_env": "MODEL_BASE_URL",
-            "backend_key_env": "MODEL_API_KEY",
-        },
-        "model_connection": "local_proxy",
-        "harness_file": str(harness_yaml),
-        "tasks": [c["input"]["task_path"] for c in cases],
-        "output_dir": str(out_dir / "wb_results"),
-    }
-    job_yaml.write_text(yaml.safe_dump(job_doc, sort_keys=False), encoding="utf-8")
 
-    env = dict(os.environ)
-    env["PYTHONPATH"] = f"{SCRIPT_DIR}:{env.get('PYTHONPATH', '')}".rstrip(":")
-    proc = subprocess.run(
-        ["uv", "run", "./scripts/run.sh", "--job-file", str(job_yaml)],
-        cwd=str(wb_root),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"workbuddy-bench exited with {proc.returncode}: {proc.stderr[-500:]}")
-
-    # Parse Harbor / WorkBuddy Bench summary results
+    model_cfg_path = wb_root / "configs" / "models" / "rsi" / f"{slug}.yaml"
+    harness_cfg_path = wb_root / "configs" / "harnesses" / "pi-agent-rsi" / f"{slug}.yaml"
+    job_cfg_path = wb_root / "configs" / "jobs" / f"{slug}.yaml"
     results_dir = out_dir / "wb_results"
-    parsed: dict[str, dict[str, Any]] = {}
-    for summary_file in results_dir.rglob("result.json"):
-        data = json.loads(summary_file.read_text(encoding="utf-8"))
-        tid = str(data.get("task_id") or summary_file.parent.name)
-        parsed[tid] = {
-            "passed": bool(data.get("passed") or data.get("reward", 0) >= 1.0),
-            "timed_out": bool(data.get("timed_out", False)),
-            "steps": float(data.get("steps", 0)),
-            "tool_calls": int(data.get("tool_calls", 0)),
-            "summary": str(data.get("summary", "")),
-            "error_tail": str(data.get("error", ""))[-300:],
-        }
-    return parsed
+
+    try:
+        model_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        model_cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "model": {
+                        "name": model_name,
+                        "protocols": ["openai"],
+                        "backend_url_env": "MODEL_BASE_URL",
+                        "backend_key_env": "MODEL_API_KEY",
+                    }
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        generate_wb_harness_yaml(candidate_dir=candidate_dir, out_path=harness_cfg_path)
+        job_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        job_cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "model": f"rsi/{slug}",
+                    "harness": f"pi-agent-rsi/{slug}",
+                    "model_connection": "local_proxy",
+                    "tasks": [c["input"]["task_path"] for c in cases],
+                    "output_dir": str(results_dir),
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{SCRIPT_DIR}:{env.get('PYTHONPATH', '')}".rstrip(":")
+        proc = subprocess.run(
+            ["uv", "run", "./scripts/run.sh", "--job", slug],
+            cwd=str(wb_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"workbuddy-bench exited with {proc.returncode}: {proc.stderr[-500:]}")
+        return parse_harbor_results(results_dir)
+    finally:
+        for p in (model_cfg_path, harness_cfg_path, job_cfg_path):
+            if p.is_file():
+                p.unlink()
 
 
 def main(argv: list[str] | None = None) -> int:

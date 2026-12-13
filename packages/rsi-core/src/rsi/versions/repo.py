@@ -142,6 +142,15 @@ class ArtifactRepo:
         if wt_path.exists():
             shutil.rmtree(wt_path, ignore_errors=True)
 
+    def remove_round_worktrees(self, round_id: str) -> None:
+        """Remove the bare round worktree and any Harness² candidate/composed worktrees (round_id-*)."""
+        self.remove_worktree(round_id)
+        if self.worktrees_dir.is_dir():
+            prefix = f"{round_id}-"
+            for entry in list(self.worktrees_dir.iterdir()):
+                if entry.name.startswith(prefix):
+                    self.remove_worktree(entry.name)
+
     def validate_mutable_diff(
         self,
         worktree: Path,

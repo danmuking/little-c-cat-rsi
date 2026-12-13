@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 ALLOWED_HARNESS_KEYS = frozenset({"max_turns", "thinking_level", "tool_timeout_s"})
+ALLOWED_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high"})
 
 
 def validate_harness_yaml(harness_path: Path) -> dict[str, Any]:
@@ -18,6 +19,18 @@ def validate_harness_yaml(harness_path: Path) -> dict[str, Any]:
     unknown = set(raw.keys()) - ALLOWED_HARNESS_KEYS
     if unknown:
         raise ValueError(f"unsupported keys in harness.yaml: {sorted(unknown)}")
+    if "max_turns" in raw:
+        v = raw["max_turns"]
+        if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 200):
+            raise ValueError(f"harness.yaml max_turns must be int in [1, 200]: {v!r}")
+    if "thinking_level" in raw:
+        v = raw["thinking_level"]
+        if not isinstance(v, str) or v not in ALLOWED_THINKING_LEVELS:
+            raise ValueError(f"harness.yaml thinking_level must be in {sorted(ALLOWED_THINKING_LEVELS)}: {v!r}")
+    if "tool_timeout_s" in raw:
+        v = raw["tool_timeout_s"]
+        if isinstance(v, bool) or not isinstance(v, int) or not (5 <= v <= 600):
+            raise ValueError(f"harness.yaml tool_timeout_s must be int in [5, 600]: {v!r}")
     return raw
 
 
@@ -46,7 +59,7 @@ def build_pi_container_command(
     task_prompt: str,
     model_id: str,
     candidate_dir: Path,
-    pi_bin: str = "/opt/pi-agent/pi",
+    pi_bin: str = "/opt/pi-agent/bin/pi",
     provider: str = "openai-compat",
 ) -> list[str]:
     cfg = validate_harness_yaml(candidate_dir / "harness.yaml") if (candidate_dir / "harness.yaml").is_file() else {}
@@ -65,6 +78,12 @@ def build_pi_container_command(
     if isinstance(thinking, str) and thinking:
         cmd.extend(["--thinking", thinking])
     cmd.append(task_prompt)
+    tool_timeout = cfg.get("tool_timeout_s")
+    if isinstance(tool_timeout, int) and tool_timeout > 0:
+        # Bound overall agent command cleanly using standard coreutils timeout
+        max_turns = cfg.get("max_turns", 40)
+        overall_s = min(3600, max(tool_timeout, int(max_turns) * tool_timeout))
+        return ["timeout", f"{overall_s}s", *cmd]
     return cmd
 
 
@@ -92,7 +111,9 @@ def generate_wb_harness_yaml(
             },
             "env": {
                 "RSI_HARNESS_CANDIDATE": str(candidate_dir.resolve()),
-                "PATH": "/opt/pi-agent:/opt/rsi-harness/tools:/usr/local/bin:/usr/bin:/bin",
+                "RSI_MAX_TURNS": str(cfg.get("max_turns", 40)),
+                "RSI_TOOL_TIMEOUT_S": str(cfg.get("tool_timeout_s", 120)),
+                "PATH": "/opt/pi-agent/bin:/opt/rsi-harness/tools:/usr/local/bin:/usr/bin:/bin",
             },
         }
     }
@@ -123,12 +144,35 @@ def build_models_json_for_container(*, base_url: str, model_id: str, api_key_env
 class PiWorkBuddyAgent:
     """Harbor-compatible agent entrypoint loaded by WorkBuddy Bench via `import_path`."""
 
+    @staticmethod
+    def name() -> str:
+        return "pi-agent-rsi"
+
+    @staticmethod
+    def version() -> str:
+        return "0.1.0"
+
     def __init__(self, harness_params: dict[str, Any] | None = None, **kwargs: Any) -> None:
         self.harness_params = dict(harness_params or {})
         self.extra = kwargs
         self.candidate_dir = Path(
             self.harness_params.get("candidate_dir") or os.environ.get("RSI_HARNESS_CANDIDATE", ".")
         ).resolve()
+
+    async def install(self, environment: Any) -> None:
+        """Stage candidate harness files (SYSTEM.md, skills/, tools/) into /opt/rsi-harness inside the task container."""
+        await environment.exec("mkdir -p /opt/rsi-harness/skills /opt/rsi-harness/tools")
+        for sub in ("SYSTEM.md", "harness.yaml"):
+            src = self.candidate_dir / sub
+            if src.is_file():
+                await environment.upload_file(str(src), f"/opt/rsi-harness/{sub}")
+        for folder in ("skills", "tools"):
+            src_dir = self.candidate_dir / folder
+            if src_dir.is_dir():
+                for f in sorted(src_dir.iterdir()):
+                    if f.is_file():
+                        await environment.upload_file(str(f), f"/opt/rsi-harness/{folder}/{f.name}")
+        await environment.exec("chmod +x /opt/rsi-harness/tools/* 2>/dev/null || true")
 
     def build_command(self, task_prompt: str, *, model_id: str) -> list[str]:
         return build_pi_container_command(

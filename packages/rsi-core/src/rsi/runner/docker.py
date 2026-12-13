@@ -355,12 +355,19 @@ class DockerRunner:
 
     def cleanup_round_containers(self, round_id: str) -> int:
         proc = subprocess.run(
-            ["docker", "ps", "-aq", "--filter", f"label=rsi.round={round_id}"],
+            ["docker", "ps", "-a", "--filter", "label=rsi.round", "--format", "{{.ID}}\t{{.Label \"rsi.round\"}}"],
             capture_output=True,
             text=True,
             check=False,
         )
-        ids = [cid.strip() for cid in proc.stdout.splitlines() if cid.strip()]
+        prefix = f"{round_id}-"
+        ids: list[str] = []
+        for line in proc.stdout.splitlines():
+            parts = line.split("\t", 1)
+            if len(parts) == 2:
+                cid, lbl = parts[0].strip(), parts[1].strip()
+                if cid and (lbl == round_id or lbl.startswith(prefix)):
+                    ids.append(cid)
         if ids:
             subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, check=False)
         return len(ids)

@@ -75,7 +75,7 @@ class Scheduler:
 
         rid = incomplete.round_id
         self.runner.cleanup_round_containers(rid)
-        self.repo.remove_worktree(rid)
+        self.repo.remove_round_worktrees(rid)
 
         existing = self.ledger.get_record(rid)
         if existing is not None:
@@ -656,6 +656,13 @@ class Scheduler:
 
             # Stage 8: record / promote + Experience Extraction
             self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent_sha, candidate_sha=selected.sha)
+            # Materialize canonical round out_dev/score.json so crash recovery and `rsi promote` stay synced
+            canon_dev_dir = self.state_dir / "runs" / round_id / "out_dev"
+            canon_dev_dir.mkdir(parents=True, exist_ok=True)
+            canon_dev_tmp = canon_dev_dir / "score.json.tmp"
+            canon_dev_tmp.write_text(selected.dev_report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            os.replace(canon_dev_tmp, canon_dev_dir / "score.json")
+
             final_gate = GateDecision(decision="promote", reason=f"harness2_{selected.label}", delta=dev_gate.delta)
             record = self._finalize(
                 round_id, parent_round, selected.diff, scores_payload, final_gate,

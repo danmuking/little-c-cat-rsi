@@ -68,6 +68,46 @@ def _parse_pi_jsonl(stdout: str) -> tuple[str, int | None, float | None, list[di
     total_cost = 0.0
     saw_cost = False
 
+    def _accumulate(ev_list: list[dict[str, Any]]) -> tuple[str, int | None, float | None]:
+        l_text = ""
+        t_tok = 0
+        s_tok = False
+        t_cost = 0.0
+        s_cost = False
+        for ev in ev_list:
+            msg = ev.get("message")
+            if not (isinstance(msg, dict) and msg.get("role") == "assistant"):
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+                joined = "\n".join(t for t in texts if t).strip()
+                if joined:
+                    l_text = joined
+            elif isinstance(content, str) and content.strip():
+                l_text = content.strip()
+            usage = msg.get("usage")
+            if isinstance(usage, dict):
+                inp = usage.get("input", usage.get("input_tokens"))
+                out = usage.get("output", usage.get("output_tokens"))
+                tot = usage.get("totalTokens", usage.get("total_tokens"))
+                if isinstance(tot, int) and not isinstance(tot, bool):
+                    t_tok += tot
+                    s_tok = True
+                elif (
+                    isinstance(inp, int)
+                    and not isinstance(inp, bool)
+                    and isinstance(out, int)
+                    and not isinstance(out, bool)
+                ):
+                    t_tok += inp + out
+                    s_tok = True
+                cost = usage.get("cost")
+                if isinstance(cost, dict) and isinstance(cost.get("total"), (int, float)) and not isinstance(cost.get("total"), bool):
+                    t_cost += float(cost["total"])
+                    s_cost = True
+        return l_text, (t_tok if s_tok else None), (t_cost if s_cost else None)
+
     for raw in stdout.splitlines():
         s = raw.strip()
         if not s:
@@ -76,44 +116,19 @@ def _parse_pi_jsonl(stdout: str) -> tuple[str, int | None, float | None, list[di
             ev = json.loads(s)
         except json.JSONDecodeError:
             continue
-        if not isinstance(ev, dict):
-            continue
-        events.append(ev)
+        if isinstance(ev, dict):
+            events.append(ev)
 
-        msg = ev.get("message")
-        if isinstance(msg, dict) and msg.get("role") == "assistant":
-            content = msg.get("content")
-            if isinstance(content, list):
-                texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
-                joined = "\n".join(t for t in texts if t).strip()
-                if joined:
-                    last_text = joined
-            elif isinstance(content, str) and content.strip():
-                last_text = content.strip()
-
-            usage = msg.get("usage")
-            if isinstance(usage, dict):
-                inp = usage.get("input", usage.get("input_tokens"))
-                out = usage.get("output", usage.get("output_tokens"))
-                tot = usage.get("totalTokens", usage.get("total_tokens"))
-                if isinstance(tot, int) and not isinstance(tot, bool):
-                    total_tokens += tot
-                    saw_tokens = True
-                elif (
-                    isinstance(inp, int)
-                    and not isinstance(inp, bool)
-                    and isinstance(out, int)
-                    and not isinstance(out, bool)
-                ):
-                    total_tokens += inp + out
-                    saw_tokens = True
-                cost = usage.get("cost")
-                if isinstance(cost, dict) and isinstance(cost.get("total"), (int, float)) and not isinstance(cost.get("total"), bool):
-                    total_cost += float(cost["total"])
-                    saw_cost = True
+    # Prefer message_end events to avoid double-counting streaming message_update / turn_end
+    end_events = [e for e in events if e.get("type") == "message_end"]
+    if not end_events:
+        end_events = [e for e in events if e.get("type") == "turn_end"]
+    if not end_events:
+        end_events = events
+    last_text, tok_res, cost_res = _accumulate(end_events)
 
     summary = last_text[:400] if last_text else "piagent completed"
-    return summary, (total_tokens if saw_tokens else None), (total_cost if saw_cost else None), events
+    return summary, tok_res, cost_res, events
 
 
 class PiAgentImprover:
@@ -162,7 +177,11 @@ class PiAgentImprover:
                 wall_s=time.monotonic() - t0,
             )
 
-        secrets = collect_secret_values([api_key] if api_key else None)
+        extra_secrets = [api_key] if api_key else []
+        for k, v in env.items():
+            if v and len(v) >= 8 and any(h in k.upper() for h in ("API_KEY", "SECRET", "TOKEN", "PASSWORD")):
+                extra_secrets.append(v)
+        secrets = collect_secret_values(extra_secrets)
         prompt = _build_prompt(ctx)
 
         with tempfile.TemporaryDirectory(prefix="rsi-pi-cfg-") as cfg_tmp:

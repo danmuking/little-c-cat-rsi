@@ -1,7 +1,10 @@
-# Split-mount image for WorkBuddy Bench v3 harness.mount delivery (/opt/pi-agent)
+# Self-contained split-mount image for WorkBuddy Bench v3 harness.mount delivery (/opt/pi-agent)
+# Bundles portable node binary + @mariozechner/pi-coding-agent so task containers need no Node.js installed.
 FROM node:22-slim
 
 ARG MOUNT_PATH=/opt/pi-agent
-RUN mkdir -p "${MOUNT_PATH}" \
+RUN mkdir -p "${MOUNT_PATH}/bin" \
+    && cp /usr/local/bin/node "${MOUNT_PATH}/bin/node" \
     && npm install --prefix "${MOUNT_PATH}" --no-audit --no-fund @mariozechner/pi-coding-agent \
-    && ln -sf "${MOUNT_PATH}/node_modules/.bin/pi" "${MOUNT_PATH}/pi"
+    && printf '#!/bin/sh\nexec "%s/bin/node" "%s/node_modules/.bin/pi" "$@"\n' "${MOUNT_PATH}" "${MOUNT_PATH}" > "${MOUNT_PATH}/bin/pi" \
+    && chmod +x "${MOUNT_PATH}/bin/node" "${MOUNT_PATH}/bin/pi"
