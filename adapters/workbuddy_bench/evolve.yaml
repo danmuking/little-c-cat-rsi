@@ -1,0 +1,33 @@
+adapter: workbuddy_bench
+algo: harness2
+improver:
+  kind: piagent
+  model: hy4
+  base_url_env: MODEL_BASE_URL
+  api_key_env: MODEL_API_KEY
+  model_env: MODEL_NAME
+  provider: openai-compat
+  timeout: 300
+budget:
+  rounds: 3
+  candidates_per_round: 2
+  max_cost_usd: 30.0
+harness2:
+  probe_concurrency: 1
+  compose: true
+  experience_max_chars: 12000
+  perspectives:
+    - planning_and_decomposition
+    - tooling_and_verification
+    - error_recovery_and_guardrails
+gate:
+  require_strict_improvement: true
+  min_delta: 0.08
+  no_regression:
+    per_sample: false
+    tolerance: 0.02
+  holdout:
+    every: 1
+    accept_if: ">= champion - 0.01"
+sealed:
+  report_only: true

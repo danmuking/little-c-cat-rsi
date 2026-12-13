@@ -1,0 +1,52 @@
+name: workbuddy_bench
+artifact:
+  root: artifact/
+  entry: artifact/SYSTEM.md
+  smoke_command:
+    - python3
+    - -c
+    - "import pathlib, py_compile, yaml; cfg=yaml.safe_load(pathlib.Path('harness.yaml').read_text()); assert set(cfg).issubset({'max_turns','thinking_level','tool_timeout_s'}); [py_compile.compile(str(p), cfile=f'/tmp/{p.name}.pyc', doraise=True) for p in pathlib.Path('tools').glob('*.py')]"
+mutable:
+  - artifact/SYSTEM.md
+  - artifact/harness.yaml
+  - artifact/skills/**
+  - artifact/tools/**
+evaluate:
+  runner: external_harness
+  image: workbuddy-bench:v1.0
+  command:
+    - python3
+    - eval/run_wb.py
+    - --split
+    - "{split}"
+    - --manifest
+    - "{manifest}"
+    - --out
+    - "{out}"
+    - --candidate
+    - "{candidate}"
+    - --repeats
+    - "{repeats}"
+    - --split-name
+    - "{split_name}"
+  network: none
+  timeout: 3600
+splits:
+  dev: data/dev.jsonl
+  holdout: data/holdout.jsonl
+manifest: data/cases.jsonl
+score:
+  primary: pass_rate
+  fields: [pass_rate, avg_steps, timeout_rate]
+  bounds:
+    pass_rate: [0.0, 1.0]
+    avg_steps: [0.0, 200.0]
+    timeout_rate: [0.0, 1.0]
+failure_codes: [test_failed, timeout, runtime_error, no_patch]
+noise:
+  repeats: 1
+  sigma: 0.0
+extra:
+  subset: code
+  dev_size: 12
+  holdout_size: 4

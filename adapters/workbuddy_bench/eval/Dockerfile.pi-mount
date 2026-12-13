@@ -1,0 +1,7 @@
+# Split-mount image for WorkBuddy Bench v3 harness.mount delivery (/opt/pi-agent)
+FROM node:22-slim
+
+ARG MOUNT_PATH=/opt/pi-agent
+RUN mkdir -p "${MOUNT_PATH}" \
+    && npm install --prefix "${MOUNT_PATH}" --no-audit --no-fund @mariozechner/pi-coding-agent \
+    && ln -sf "${MOUNT_PATH}/node_modules/.bin/pi" "${MOUNT_PATH}/pi"
