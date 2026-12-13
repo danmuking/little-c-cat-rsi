@@ -1,0 +1,24 @@
+[project]
+name = "little-c-cat-rsi-workspace"
+version = "0.1.0"
+description = "Business-agnostic RSI control plane and evaluation SDK"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "rsi-core",
+    "rsi-eval",
+]
+
+[tool.uv.sources]
+rsi-core = { workspace = true }
+rsi-eval = { workspace = true }
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

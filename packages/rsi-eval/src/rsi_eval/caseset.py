@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Protocol
+
+from rsi_eval.types import Case
+
+
+class CaseSet(Protocol):
+    def __len__(self) -> int: ...
+    def __getitem__(self, i: int) -> Case: ...
+
+
+class JsonlCaseSet:
+    """Loads evaluation cases from a JSONL file and optional cases.jsonl manifest."""
+
+    def __init__(self, data_path: str | Path, manifest_path: str | Path | None = None) -> None:
+        self.data_path = Path(data_path)
+        self.manifest_path = Path(manifest_path) if manifest_path is not None else None
+
+        manifest_meta: dict[str, dict[str, object]] = {}
+        if self.manifest_path is not None and self.manifest_path.exists():
+            for raw in self.manifest_path.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                cid = str(row["case_id"])
+                manifest_meta[cid] = row
+
+        cases: list[Case] = []
+        seen: set[str] = set()
+        for raw in self.data_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            cid = str(row["case_id"])
+            if cid in seen:
+                raise ValueError(f"duplicate case_id in {self.data_path}: {cid}")
+            seen.add(cid)
+
+            meta = manifest_meta.get(cid, {})
+            group = str(meta.get("group", row.get("group", "default")))
+            weight = float(meta.get("weight", row.get("weight", 1.0)))
+            if weight <= 0:
+                raise ValueError(f"weight must be positive for case {cid}: {weight}")
+
+            cases.append(
+                Case(
+                    case_id=cid,
+                    group=group,
+                    input=dict(row.get("input", {})),
+                    gold=dict(row.get("gold", {})),
+                    weight=weight,
+                )
+            )
+
+        if not cases:
+            raise ValueError(f"empty caseset: {self.data_path}")
+        self._cases = cases
+
+    def __len__(self) -> int:
+        return len(self._cases)
+
+    def __getitem__(self, i: int) -> Case:
+        return self._cases[i]

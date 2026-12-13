@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rsi-eval"
+version = "0.1.0"
+description = "Zero-dependency evaluation SDK for frozen RSI evaluation containers"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rsi_eval"]
