@@ -137,16 +137,24 @@ class LedgerStore:
             conn.execute(
                 """
                 INSERT INTO checkpoints (round_id, stage, status, parent_ref, candidate_sha, updated_at)
-                VALUES (?, 'record_promote', 'done', ?, ?, ?)
+                VALUES (?, 'record_promote', 'recorded', ?, ?, ?)
                 ON CONFLICT(round_id) DO UPDATE SET
                     stage='record_promote',
-                    status='done',
+                    status='recorded',
                     candidate_sha=excluded.candidate_sha,
                     updated_at=excluded.updated_at
                 """,
                 (record.round, record.parent, record.diff.sha, now),
             )
         self._append_jsonl(payload_line)
+
+    def mark_checkpoint_done(self, round_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE checkpoints SET stage='record_promote', status='done', updated_at=? WHERE round_id=?",
+                (now, round_id),
+            )
 
     def _append_jsonl(self, line: str) -> None:
         with self.jsonl_path.open("a", encoding="utf-8") as fh:
@@ -161,16 +169,17 @@ class LedgerStore:
         needs_rewrite = False
 
         if self.jsonl_path.exists():
-            raw_lines = self.jsonl_path.read_text(encoding="utf-8").splitlines()
-            for raw in raw_lines:
-                stripped = raw.strip()
-                if not stripped:
+            raw_bytes_lines = self.jsonl_path.read_bytes().splitlines()
+            for raw_b in raw_bytes_lines:
+                stripped_b = raw_b.strip()
+                if not stripped_b:
                     needs_rewrite = True
                     continue
                 try:
-                    parsed = json.loads(stripped)
-                    rid = str(parsed["round"])
-                except (json.JSONDecodeError, KeyError, TypeError):
+                    stripped = stripped_b.decode("utf-8")
+                    rec = LedgerRecord.model_validate_json(stripped)
+                    rid = rec.round
+                except Exception:  # noqa: BLE001
                     needs_rewrite = True
                     continue
                 if rid in present_rounds:

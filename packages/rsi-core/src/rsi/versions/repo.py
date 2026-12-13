@@ -18,9 +18,16 @@ class DiffCheckResult:
     removed: int = 0
 
 
+def _strip_dot_slash(path_str: str) -> str:
+    s = path_str.strip()
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Convert a POSIX glob (supporting **, *, ?) to a regex matching relative POSIX paths."""
-    p = pattern.strip().lstrip("./")
+    p = _strip_dot_slash(pattern)
     out: list[str] = ["^"]
     i = 0
     n = len(p)
@@ -45,10 +52,10 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 def _normalize_mutable_globs(artifact_root_rel: str, mutable_globs: list[str]) -> list[re.Pattern[str]]:
-    prefix = artifact_root_rel.strip().strip("/")
+    prefix = _strip_dot_slash(artifact_root_rel).rstrip("/")
     patterns: list[re.Pattern[str]] = []
     for raw in mutable_globs:
-        g = raw.strip().lstrip("./")
+        g = _strip_dot_slash(raw)
         if prefix and g.startswith(prefix + "/"):
             g = g[len(prefix) + 1 :]
         elif prefix and g == prefix:
@@ -140,15 +147,40 @@ class ArtifactRepo:
         worktree: Path,
         artifact_root_rel: str,
         mutable_globs: list[str],
+        *,
+        parent_ref: str | None = None,
     ) -> DiffCheckResult:
         wt_root = worktree.resolve()
         patterns = _normalize_mutable_globs(artifact_root_rel, mutable_globs)
+        violations: list[str] = []
 
-        status = _git(["status", "--porcelain", "-uall", "-z"], cwd=wt_root).stdout
+        if parent_ref is not None:
+            expected_sha = self.resolve_ref(parent_ref)
+            actual_head = _git(["rev-parse", "HEAD"], cwd=wt_root).stdout.strip()
+            if actual_head != expected_sha:
+                violations.append(
+                    f"unexpected commit in worktree: HEAD is {actual_head[:7]}, expected parent {expected_sha[:7]}"
+                )
+
+        # Walk entire worktree (excluding .git) to catch any escaping symlink, even if gitignored
+        for dirpath, dirnames, filenames in os.walk(wt_root, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for name in list(dirnames) + list(filenames):
+                full = Path(dirpath) / name
+                if full.is_symlink():
+                    target_real = Path(os.path.realpath(full))
+                    try:
+                        target_real.relative_to(wt_root)
+                    except ValueError:
+                        rel_str = PurePosixPath(full.relative_to(wt_root)).as_posix()
+                        violations.append(f"symlink escape outside worktree: {rel_str} -> {target_real}")
+
+        status = _git(["status", "--porcelain", "-uall", "--ignored", "-z"], cwd=wt_root).stdout
         entries = [e for e in status.split("\0") if e]
 
         changed_files: list[str] = []
         untracked_files: set[str] = set()
+        ignored_files: set[str] = set()
         idx = 0
         while idx < len(entries):
             entry = entries[idx]
@@ -157,6 +189,8 @@ class ArtifactRepo:
             changed_files.append(rel_path)
             if xy == "??":
                 untracked_files.add(rel_path)
+            elif xy == "!!":
+                ignored_files.add(rel_path)
             # Renames/copies emit an extra NUL-separated source path
             if "R" in xy or "C" in xy:
                 idx += 1
@@ -165,22 +199,14 @@ class ArtifactRepo:
             idx += 1
 
         unique_files = sorted(set(changed_files))
-        violations: list[str] = []
 
         for rel in unique_files:
             posix_rel = PurePosixPath(rel).as_posix()
-            full = wt_root / rel
+            if rel in ignored_files:
+                violations.append(f"ignored/untracked file in worktree: {posix_rel}")
+                continue
 
-            # 1) Reject any symlink escaping the worktree
-            if full.is_symlink():
-                target_real = Path(os.path.realpath(full))
-                try:
-                    target_real.relative_to(wt_root)
-                except ValueError:
-                    violations.append(f"symlink escape outside worktree: {posix_rel} -> {target_real}")
-                    continue
-
-            # 2) Check mutable glob match
+            # Check mutable glob match
             if not any(pat.match(posix_rel) for pat in patterns):
                 violations.append(f"out of mutable scope: {posix_rel}")
 

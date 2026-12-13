@@ -7,7 +7,7 @@ from typing import Optional
 import typer
 import yaml
 
-from rsi.contract import export_json_schemas, load_adapter, load_evolve
+from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve
 from rsi.ledger import LedgerStore
 from rsi.scheduler import Scheduler
 from rsi.versions import ArtifactRepo
@@ -161,6 +161,7 @@ def status_cmd(
     """Show current champion, round count, and cost summary."""
     st = (state_dir or (adapter / ".rsi")).resolve()
     ledger = LedgerStore(st)
+    ledger.reconcile()
     recs = ledger.list_records()
     champ_round, champ_sha = ledger.replay_champion()
     promotes = sum(1 for r in recs if r.gate.decision == "promote")
@@ -181,12 +182,36 @@ def promote_cmd(
     cfg = load_adapter(adapter / "adapter.yaml")
     st = (state_dir or (adapter / ".rsi")).resolve()
     ledger = LedgerStore(st)
+    ledger.reconcile()
     rec = ledger.get_record(round_id)
     if rec is None or not rec.diff.sha:
         typer.echo(f"error: round {round_id} not found or has no commit sha", err=True)
         raise typer.Exit(code=1)
     repo = ArtifactRepo(state_dir=st, artifact_source=(adapter / cfg.artifact.root).resolve())
+    manual_id = f"manual-promote-{round_id}-{len(ledger.list_records()) + 1}"
+    manual_rec = LedgerRecord(
+        round=manual_id,
+        candidate=rec.candidate,
+        parent=rec.round,
+        algo=rec.algo,
+        diff=rec.diff,
+        scores=rec.scores,
+        gate=GateDecision(decision="promote", reason=f"manual_promote:{round_id}", delta=None),
+        cost=CostInfo(),
+        eval_image=rec.eval_image,
+        eval_image_digest=rec.eval_image_digest,
+        trace=rec.trace,
+    )
+    ledger.record_round(manual_rec)
+    for split_name, dst_name in (("dev", "champion_dev_score.json"), ("holdout", "champion_holdout_score.json")):
+        src_score = st / "runs" / round_id / f"out_{split_name}" / "score.json"
+        if src_score.exists():
+            dst_score = st / dst_name
+            tmp_score = dst_score.with_suffix(".json.tmp")
+            tmp_score.write_text(src_score.read_text(encoding="utf-8"), encoding="utf-8")
+            tmp_score.replace(dst_score)
     repo.set_champion(rec.diff.sha)
+    ledger.mark_checkpoint_done(manual_id)
     typer.echo(f"promoted {round_id} ({rec.diff.sha[:7]})")
 
 
@@ -198,6 +223,7 @@ def report_cmd(
     """Print JSON summary of all ledger records and replayed champion."""
     st = (state_dir or (adapter / ".rsi")).resolve()
     ledger = LedgerStore(st)
+    ledger.reconcile()
     champ_round, champ_sha = ledger.replay_champion()
     payload = {
         "champion_round": champ_round,

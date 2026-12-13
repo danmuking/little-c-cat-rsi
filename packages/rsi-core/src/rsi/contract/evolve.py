@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_ACCEPT_IF_RE = re.compile(
+    r"^\s*(>=|<=|>|<)\s*"
+    r"(?:(champion)(?:\s*([+-])\s*(\d+(?:\.\d+)?))?|(-?\d+(?:\.\d+)?))\s*$"
+)
 
 
 class ImproverSpec(BaseModel):
@@ -51,6 +58,17 @@ class HoldoutGateSpec(BaseModel):
     def _m0_m1_every_one(cls, v: int) -> int:
         if v != 1:
             raise ValueError("M0-M1 enforces gate.holdout.every == 1")
+        return v
+
+    @field_validator("accept_if")
+    @classmethod
+    def _validate_accept_if(cls, v: str) -> str:
+        m = _ACCEPT_IF_RE.match(v)
+        if not m:
+            raise ValueError(f"unsupported or unsafe holdout.accept_if expression: {v!r}")
+        for grp in (m.group(4), m.group(5)):
+            if grp is not None and not math.isfinite(float(grp)):
+                raise ValueError(f"non-finite numeric literal in holdout.accept_if: {v!r}")
         return v
 
 

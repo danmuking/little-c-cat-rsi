@@ -17,7 +17,7 @@ class FailureItemModel(BaseModel):
 
 
 class CaseScoreModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     case_id: str
     group: str
@@ -28,7 +28,7 @@ class CaseScoreModel(BaseModel):
 
 
 class ScoreReportModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     schema_version: Literal["1"]
     split: str
@@ -45,8 +45,8 @@ def _check_finite_and_bounds(
     context: str,
 ) -> None:
     for name, val in scores.items():
-        if not isinstance(val, (int, float)) or not math.isfinite(val):
-            raise ValueError(f"non-finite score for '{name}' in {context}: {val}")
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise ValueError(f"non-finite or non-numeric score for '{name}' in {context}: {val}")
         lo, hi = adapter.score.bounds_for(name)
         if val < lo or val > hi:
             raise ValueError(f"score '{name}'={val} out of bounds [{lo}, {hi}] in {context}")
@@ -79,10 +79,20 @@ def validate_score_report(
         raise ValueError(f"primary score '{primary}' missing from report.scores")
 
     _check_finite_and_bounds(report.scores, adapter, "report.scores")
+    rep_primary_vals: list[float] = []
     for idx, rep in enumerate(report.repeat_scores):
         _check_finite_and_bounds(rep, adapter, f"repeat_scores[{idx}]")
+        if primary not in rep:
+            raise ValueError(f"primary score '{primary}' missing in repeat_scores[{idx}]")
+        rep_primary_vals.append(rep[primary])
+    rep_mean = sum(rep_primary_vals) / len(rep_primary_vals)
+    if not math.isfinite(rep_mean) or abs(rep_mean - report.scores[primary]) > agg_tolerance:
+        raise ValueError(
+            f"repeat_scores mean mismatch for '{primary}': reported={report.scores[primary]:.6f}, "
+            f"repeat_mean={rep_mean:.6f} (tol={agg_tolerance})"
+        )
     for name, val in report.sigma.items():
-        if not math.isfinite(val) or val < 0:
+        if isinstance(val, bool) or not math.isfinite(val) or val < 0:
             raise ValueError(f"invalid sigma for '{name}': {val}")
 
     seen_ids: set[str] = set()
@@ -92,6 +102,8 @@ def validate_score_report(
         if case.case_id in seen_ids:
             raise ValueError(f"duplicate case_id in score report: {case.case_id}")
         seen_ids.add(case.case_id)
+        if isinstance(case.weight, bool) or not math.isfinite(case.weight) or case.weight <= 0.0:
+            raise ValueError(f"invalid non-finite weight in case '{case.case_id}': {case.weight}")
         if case.repeat_count != expected_repeats:
             raise ValueError(
                 f"case '{case.case_id}' repeat_count mismatch: expected {expected_repeats}, got {case.repeat_count}"
@@ -102,9 +114,11 @@ def validate_score_report(
         total_weight += case.weight
         weighted_primary += case.weight * case.scores[primary]
 
+    if not math.isfinite(total_weight) or total_weight <= 0.0 or not math.isfinite(weighted_primary):
+        raise ValueError("non-finite weighted aggregate calculation")
     recomputed = weighted_primary / total_weight
     reported = report.scores[primary]
-    if abs(recomputed - reported) > agg_tolerance:
+    if not math.isfinite(recomputed) or abs(recomputed - reported) > agg_tolerance:
         raise ValueError(
             f"aggregate score mismatch for '{primary}': reported={reported:.6f}, "
             f"recomputed={recomputed:.6f} (tol={agg_tolerance})"

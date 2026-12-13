@@ -192,7 +192,7 @@ class DockerRunner:
         if out_dir.exists():
             shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(out_dir, 0o777)
+        os.chmod(out_dir, 0o700)
 
         stage_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -218,12 +218,25 @@ class DockerRunner:
                 "repeats": str(adapter.noise.repeats),
                 "split_name": split_name,
             }
-            expanded_cmd = []
-            for tok in adapter.evaluate.command:
+            expanded_cmd: list[str] = []
+            raw_cmd = list(adapter.evaluate.command)
+            idx = 0
+            while idx < len(raw_cmd):
+                tok = raw_cmd[idx]
+                # Omit "--manifest {manifest}" pair cleanly when no manifest is configured
+                if (
+                    not manifest_container_path
+                    and tok == "--manifest"
+                    and idx + 1 < len(raw_cmd)
+                    and raw_cmd[idx + 1] == "{manifest}"
+                ):
+                    idx += 2
+                    continue
                 out_tok = tok
                 for k, v in placeholders.items():
                     out_tok = out_tok.replace("{" + k + "}", v)
                 expanded_cmd.append(out_tok)
+                idx += 1
 
             cmd = [
                 *self._base_docker_args(round_id, adapter),
@@ -235,6 +248,8 @@ class DockerRunner:
                 "SETGID",
                 "--cap-add",
                 "DAC_READ_SEARCH",
+                "--cap-add",
+                "DAC_OVERRIDE",
                 "-v",
                 f"{worktree.resolve()}:/workspace/candidate:ro",
                 "-v",
@@ -290,8 +305,11 @@ class DockerRunner:
                     stderr=proc.stderr,
                 )
 
+            def _reject_constant(val: str) -> None:
+                raise ValueError(f"non-finite JSON constant rejected: {val}")
+
             try:
-                raw = json.loads(score_file.read_text(encoding="utf-8"))
+                raw = json.loads(score_file.read_text(encoding="utf-8"), parse_constant=_reject_constant)
                 report = validate_score_report(
                     raw,
                     adapter,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -54,8 +55,10 @@ class Scheduler:
         self._champ_holdout_path = self.state_dir / "champion_holdout_score.json"
 
     def _save_champion_scores(self, dev: ScoreReportModel, holdout: ScoreReportModel) -> None:
-        self._champ_dev_path.write_text(dev.model_dump_json(indent=2) + "\n", encoding="utf-8")
-        self._champ_holdout_path.write_text(holdout.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        for path, model in ((self._champ_dev_path, dev), (self._champ_holdout_path, holdout)):
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(model.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
 
     def _load_champion_scores(self) -> tuple[ScoreReportModel, ScoreReportModel]:
         if not self._champ_dev_path.exists() or not self._champ_holdout_path.exists():
@@ -80,7 +83,14 @@ class Scheduler:
                 self.repo.tag_round(rid, existing.diff.sha)
                 if existing.gate.decision in ("promote", "baseline"):
                     self.repo.set_champion(existing.diff.sha)
-            self.ledger.save_checkpoint(rid, "record_promote", status="done", candidate_sha=existing.diff.sha)
+                    dev_out = self.state_dir / "runs" / rid / "out_dev" / "score.json"
+                    ho_out = self.state_dir / "runs" / rid / "out_holdout" / "score.json"
+                    if dev_out.exists() and ho_out.exists():
+                        self._save_champion_scores(
+                            ScoreReportModel.model_validate_json(dev_out.read_text(encoding="utf-8")),
+                            ScoreReportModel.model_validate_json(ho_out.read_text(encoding="utf-8")),
+                        )
+            self.ledger.mark_checkpoint_done(rid)
             return None
         return rid
 
@@ -117,7 +127,6 @@ class Scheduler:
                 raise RuntimeError(f"baseline holdout evaluation failed: {holdout_res.reason}")
             self.ledger.verify_or_store_case_ids("holdout", [c.case_id for c in holdout_res.report.cases])
 
-            self._save_champion_scores(dev_res.report, holdout_res.report)
             record = LedgerRecord(
                 round=round_id,
                 candidate=f"c-{seed_sha[:7]}",
@@ -132,7 +141,9 @@ class Scheduler:
                 trace=trace_rel,
             )
             self.ledger.record_round(record)
+            self._save_champion_scores(dev_res.report, holdout_res.report)
             self.repo.set_champion(seed_sha)
+            self.ledger.mark_checkpoint_done(round_id)
             tracer.emit("record_promote", "baseline_recorded", scores=record.scores)
             return record
         finally:
@@ -140,7 +151,11 @@ class Scheduler:
 
     def run_rounds(self, rounds: int | None = None) -> list[LedgerRecord]:
         self.repo.ensure_initialized()
-        if not self._champ_dev_path.exists():
+        if (
+            self.ledger.get_record("seed") is None
+            or not self._champ_dev_path.exists()
+            or not self._champ_holdout_path.exists()
+        ):
             self.run_baseline()
 
         target_rounds = rounds if rounds is not None else self.evolve.budget.rounds
@@ -227,7 +242,9 @@ class Scheduler:
 
             # Stage 3: validate
             self.ledger.save_checkpoint(round_id, "validate", parent_ref=parent_sha)
-            diff_check = self.repo.validate_mutable_diff(wt, self.adapter.artifact.root, self.adapter.mutable)
+            diff_check = self.repo.validate_mutable_diff(
+                wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+            )
             tracer.emit("validate", "checked", ok=diff_check.ok, files=diff_check.files, violations=diff_check.violations)
 
             if not diff_check.files:
@@ -319,7 +336,6 @@ class Scheduler:
 
             # Stage 8: record / promote
             self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent_sha, candidate_sha=cand_sha)
-            self._save_champion_scores(dev_res.report, holdout_res.report)
             final_gate = GateDecision(
                 decision="promote",
                 reason="strict_improvement",
@@ -328,9 +344,12 @@ class Scheduler:
             record = self._finalize(
                 round_id, parent_round, diff_summary, scores_payload, final_gate,
                 improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                mark_done=False,
             )
+            self._save_champion_scores(dev_res.report, holdout_res.report)
             self.repo.tag_round(round_id, cand_sha)
             self.repo.set_champion(cand_sha)
+            self.ledger.mark_checkpoint_done(round_id)
             return record
         finally:
             self.repo.remove_worktree(round_id)
@@ -349,6 +368,8 @@ class Scheduler:
         eval_digest: str,
         trace_rel: str,
         tracer: RoundTracer,
+        *,
+        mark_done: bool = True,
     ) -> LedgerRecord:
         cand_id = f"c-{diff.sha[:7]}" if diff.sha else f"c-{round_id}"
         record = LedgerRecord(
@@ -366,5 +387,7 @@ class Scheduler:
             trace=trace_rel,
         )
         self.ledger.record_round(record)
+        if mark_done:
+            self.ledger.mark_checkpoint_done(round_id)
         tracer.emit("record_promote", "recorded", decision=gate.decision, reason=gate.reason)
         return record

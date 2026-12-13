@@ -168,6 +168,7 @@ def test_validate_score_report_rejects_out_of_bounds_nan_wrong_repeats_and_forge
     # 4) Forged aggregate score (> 1e-4 mismatch with weighted case mean)
     forged = _good_raw()
     forged["scores"]["field_f1"] = 0.99
+    forged["repeat_scores"] = [{"field_f1": 0.99, "exact_match": 0.5}] * 3
     with pytest.raises(ValueError, match="aggregate"):
         validate_score_report(forged, adapter, expected_split="dev", expected_repeats=3)
 

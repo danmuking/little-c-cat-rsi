@@ -17,10 +17,13 @@ class JsonlCaseSet:
 
     def __init__(self, data_path: str | Path, manifest_path: str | Path | None = None) -> None:
         self.data_path = Path(data_path)
-        self.manifest_path = Path(manifest_path) if manifest_path is not None else None
+        if manifest_path is None or (isinstance(manifest_path, str) and not manifest_path.strip()):
+            self.manifest_path = None
+        else:
+            self.manifest_path = Path(manifest_path)
 
         manifest_meta: dict[str, dict[str, object]] = {}
-        if self.manifest_path is not None and self.manifest_path.exists():
+        if self.manifest_path is not None and self.manifest_path.is_file():
             for raw in self.manifest_path.read_text(encoding="utf-8").splitlines():
                 line = raw.strip()
                 if not line:

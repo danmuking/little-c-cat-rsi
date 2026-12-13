@@ -26,13 +26,11 @@ def spawn_unprivileged(
     if require_drop and not is_root:
         raise PermissionError("spawn_unprivileged(require_drop=True) requires root privileges to drop UID")
 
-    def _drop_privs() -> None:
-        os.setgroups([])
-        os.setgid(gid)
-        os.setuid(uid)
-
-    preexec = _drop_privs if is_root else None
     safe_env = dict(env) if env is not None else {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp"}
+
+    drop_kwargs: dict[str, object] = {}
+    if is_root:
+        drop_kwargs = {"user": uid, "group": gid, "extra_groups": []}
 
     return subprocess.run(
         list(cmd),
@@ -41,6 +39,6 @@ def spawn_unprivileged(
         timeout=timeout,
         cwd=cwd,
         env=safe_env,
-        preexec_fn=preexec,
         check=False,
+        **drop_kwargs,
     )

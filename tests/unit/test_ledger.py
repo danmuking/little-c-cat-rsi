@@ -32,6 +32,7 @@ def test_record_round_dual_writes_sqlite_and_jsonl_and_replays_champion(tmp_path
     store.save_checkpoint("r-0001", "select", parent_ref="seed")
     assert store.get_incomplete_round() is not None
     store.record_round(_make_record("r-0001", "promote", "aaa1111", 0.70, usd=1.2))
+    store.mark_checkpoint_done("r-0001")
     assert store.get_incomplete_round() is None
 
     store.record_round(_make_record("r-0002", "reject", "bbb2222", 0.69, usd=0.8))

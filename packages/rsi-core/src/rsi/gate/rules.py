@@ -16,12 +16,13 @@ def evaluate_dev_gate(
     delta = cand_score - champ_score
     min_delta = evolve.effective_min_delta(sigma=adapter.noise.sigma)
 
-    if evolve.gate.require_strict_improvement and delta < min_delta:
-        return GateDecision(
-            decision="reject",
-            reason=f"delta {delta:.6f} below min_delta {min_delta:.6f}",
-            delta=delta,
-        )
+    if evolve.gate.require_strict_improvement:
+        if (min_delta == 0.0 and delta <= 0.0) or (min_delta > 0.0 and delta < min_delta):
+            return GateDecision(
+                decision="reject",
+                reason=f"delta {delta:.6f} below min_delta {min_delta:.6f}",
+                delta=delta,
+            )
 
     if evolve.gate.no_regression.per_sample:
         tol = evolve.gate.no_regression.tolerance
