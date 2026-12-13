@@ -8,7 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from rsi.contract import AdapterConfig, ScoreReportModel, validate_score_report
 
@@ -32,6 +32,7 @@ class EvalRunResult:
     image_digest: str
     wall_s: float
     stderr: str = ""
+    probe_traces: dict[str, Any] | None = None
 
 
 class DockerRunner:
@@ -327,6 +328,16 @@ class DockerRunner:
                     stderr=proc.stderr,
                 )
 
+            probe_traces: dict[str, Any] | None = None
+            traces_file = out_dir / "probe_traces.json"
+            if traces_file.is_file():
+                try:
+                    parsed_traces = json.loads(traces_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed_traces, dict):
+                        probe_traces = parsed_traces
+                except json.JSONDecodeError:
+                    pass
+
             return EvalRunResult(
                 ok=True,
                 reason="ok",
@@ -335,6 +346,7 @@ class DockerRunner:
                 image_digest=image_digest,
                 wall_s=wall_s,
                 stderr=proc.stderr,
+                probe_traces=probe_traces,
             )
         finally:
             if stage_dir.exists():

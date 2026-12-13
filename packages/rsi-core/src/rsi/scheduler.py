@@ -23,7 +23,7 @@ from rsi.evaluate import build_evidence_bundle
 from rsi.gate import evaluate_dev_gate, evaluate_holdout_gate
 from rsi.improver import ImproveContext, Improver, load_improver
 from rsi.ledger import LedgerStore, RoundTracer
-from rsi.runner import DockerRunner
+from rsi.runner import create_runner
 from rsi.versions import ArtifactRepo
 
 
@@ -47,7 +47,7 @@ class Scheduler:
         self.artifact_source = (self.adapter_dir / self.adapter.artifact.root).resolve()
         self.repo = ArtifactRepo(state_dir=self.state_dir, artifact_source=self.artifact_source)
         self.ledger = LedgerStore(state_dir=self.state_dir)
-        self.runner = runner if runner is not None else DockerRunner(state_dir=self.state_dir)
+        self.runner = runner if runner is not None else create_runner(self.adapter, self.state_dir)
         self.improver = improver if improver is not None else load_improver(self.evolve)
         self.algo = load_algo(self.evolve.algo)
 
