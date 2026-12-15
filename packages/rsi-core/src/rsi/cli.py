@@ -261,3 +261,18 @@ def overseer_cmd(
         return
     for d in directives:
         typer.echo(f"[{d.severity.upper()}] {d.kind}: {d.message} -> {d.suggestion}")
+
+
+@app.command("serve")
+def serve_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
+    port: int = typer.Option(8765, "--port", help="Bind port"),
+) -> None:
+    """Start read-only FastAPI + SSE dashboard server."""
+    import uvicorn
+    from rsi.server import create_dashboard_app
+
+    api_app = create_dashboard_app(adapter, state_dir=state_dir)
+    uvicorn.run(api_app, host=host, port=port)
