@@ -131,6 +131,8 @@ uv run rsi report --adapter adapters/workbuddy_bench
 | `rsi status --adapter <dir>` | 查看当前轮次、晋级数、冠军与花费 |
 | `rsi promote --adapter <dir> --round <id>` | 手动晋级指定轮次为冠军（同步更新 ledger 与 tag） |
 | `rsi report --adapter <dir>` | 输出完整 JSON 运行报告与重放冠军 |
+| `rsi overseer --adapter <dir> [--json] [--save]` | 外圈巡检：检测连续无晋级平台期、过拟合与作弊告警 |
+| `rsi serve --adapter <dir> [--port 8765]` | 启动只读 FastAPI + SSE 看板服务（前端源码位于 `web/`） |
 
 ---
 
