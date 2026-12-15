@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 from typing import Optional
@@ -9,6 +10,7 @@ import yaml
 
 from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve, load_security_policy
 from rsi.ledger import LedgerStore
+from rsi.roles import Overseer
 from rsi.scheduler import Scheduler
 from rsi.versions import ArtifactRepo
 
@@ -236,3 +238,26 @@ def report_cmd(
         "records": [r.model_dump() for r in ledger.list_records()],
     }
     typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+@app.command("overseer")
+def overseer_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    plateau_rounds: int = typer.Option(5, "--plateau-rounds", help="Consecutive non-promote rounds before plateau directive"),
+    as_json: bool = typer.Option(False, "--json", help="Emit directives as JSON"),
+    save: bool = typer.Option(False, "--save", help="Append emitted directives to .rsi/directives.jsonl"),
+) -> None:
+    """Inspect ledger for plateaus, overfit streaks, and cheat alerts (outer loop)."""
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    ledger = LedgerStore(st)
+    ledger.reconcile()
+    directives = Overseer(plateau_rounds=plateau_rounds).inspect(ledger.list_records(), state_dir=st, save=save)
+    if as_json:
+        typer.echo(json.dumps([asdict(d) for d in directives], indent=2, ensure_ascii=False))
+        return
+    if not directives:
+        typer.echo("ok  no active overseer directives")
+        return
+    for d in directives:
+        typer.echo(f"[{d.severity.upper()}] {d.kind}: {d.message} -> {d.suggestion}")
