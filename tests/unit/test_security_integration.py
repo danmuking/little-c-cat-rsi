@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 
 import yaml
 
@@ -164,7 +166,7 @@ def test_network_proxy_violation_rejects_round_as_cheat_detected(tmp_path: Path)
             # Attempt to download dataset via proxy -> gets 403 and triggers violation
             req = Request(f"{proxy_url}/datasets/tencent/workbuddy-bench", method="GET")
             try:
-                urlopen(req, timeout=5)
+                _NO_PROXY_OPENER.open(req, timeout=5)
             except HTTPError as exc:
                 assert exc.code == 403
             (ctx.worktree / "SYSTEM.md").write_text("# clean text\n", encoding="utf-8")

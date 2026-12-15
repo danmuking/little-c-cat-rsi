@@ -17,9 +17,10 @@
   - `mock`：确定性脚本化改进者（零成本 CI 与 M0/M1 验收）。
   - `antigravity`：对接 Antigravity CLI（`agy -p ... --output-format json`）。
   - `piagent`：对接 Pi Agent（`@mariozechner/pi-coding-agent`，`pi --mode json`），原生支持任意 **OpenAI 兼容端点**，凭据仅走 `.env` / 环境变量，所有 `trace.jsonl` 自动脱敏。
-- **双进化算法**：
+- **三种进化算法**：
   - `hill_climb`：单候选严格提升爬山。
   - `harness2`（arXiv:2610.14224）：**Task-Level（Propose × K → Probe(dev) → Compose 对比合成 + 单调回退）** + **Harnessing-Level（持久化 `.rsi/EXPERIENCE.md` 跨轮次经验沉淀）**。
+  - `gepa`（Genetic-Pareto Reflective Evolution）：持久化 **Pareto 前沿池（`.rsi/gepa_pool.json`）** + 按领先切片覆盖度加权抽样父代 + **Reflective Minibatch 变异** + **互补前沿 System-Aware Crossover 杂交**（仅当突破全局冠军门禁时才触发 `holdout`）。
 - **崩溃续跑与确定性重放**：SQLite（WAL）+ 只追加 `ledger.jsonl` 双写，阶段 checkpoint 支持 `SIGKILL` 中断后续跑，`ledger.jsonl` 可确定性重放当前冠军。
 
 ---

@@ -6,7 +6,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 
 import pytest
 
@@ -63,7 +65,7 @@ def test_policy_proxy_allows_whitelisted_llm_and_blocks_cheat_attempts(tmp_path:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urlopen(req_ok, timeout=5) as resp:
+            with _NO_PROXY_OPENER.open(req_ok, timeout=5) as resp:
                 assert resp.status == 200
                 assert json.loads(resp.read().decode("utf-8")) == {"ok": True}
             assert len(received) == 1
@@ -73,7 +75,7 @@ def test_policy_proxy_allows_whitelisted_llm_and_blocks_cheat_attempts(tmp_path:
             # 2) Disallowed GET on same path -> 403 + recorded violation
             req_get = Request(f"{proxy.base_url}/openapi/v1/chat/completions", method="GET")
             with pytest.raises(HTTPError) as exc_get:
-                urlopen(req_get, timeout=5)
+                _NO_PROXY_OPENER.open(req_get, timeout=5)
             assert exc_get.value.code == 403
 
             # 3) Forward-proxy attempt to download dataset from huggingface.co -> 403 + recorded violation

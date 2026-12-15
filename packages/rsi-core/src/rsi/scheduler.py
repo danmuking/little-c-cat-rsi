@@ -3,12 +3,23 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
+import subprocess
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from rsi.algo import ExperienceStore, Harness2Algo, ProbeCandidate, load_algo
+from rsi.algo import (
+    ExperienceStore,
+    GepaAlgo,
+    Harness2Algo,
+    ParetoEntry,
+    ParetoPool,
+    ProbeCandidate,
+    extract_slice_scores,
+    load_algo,
+)
 from rsi.contract import (
     AdapterConfig,
     CostInfo,
@@ -202,6 +213,8 @@ class Scheduler:
             resumed_round_id = None
             if isinstance(self.algo, Harness2Algo):
                 rec = self._execute_harness2_round(round_id)
+            elif isinstance(self.algo, GepaAlgo):
+                rec = self._execute_gepa_round(round_id)
             else:
                 rec = self._execute_round(round_id)
             produced.append(rec)
@@ -765,3 +778,267 @@ class Scheduler:
         finally:
             for wt_id in created_worktrees:
                 self.repo.remove_worktree(wt_id)
+
+    def _execute_gepa_round(self, round_id: str) -> LedgerRecord:
+        assert isinstance(self.algo, GepaAlgo)
+        t0 = time.monotonic()
+        trace_rel = f"runs/{round_id}/trace.jsonl"
+        tracer = RoundTracer(self.state_dir / trace_rel)
+        seed_sha = self.repo.resolve_ref("seed")
+
+        champ_dev, champ_holdout = self._load_champion_scores()
+        primary = self.adapter.score.primary
+        gepa_cfg = self.evolve.gepa
+        pool = ParetoPool(self.state_dir / "gepa_pool.json")
+        if len(pool) == 0:
+            pool.add(
+                ParetoEntry(
+                    round_id="seed",
+                    sha=seed_sha,
+                    aggregate_score=champ_dev.scores[primary],
+                    per_slice_scores=extract_slice_scores(champ_dev, primary, frontier_by=gepa_cfg.frontier_by),
+                    summary="initial baseline",
+                )
+            )
+
+        # Deterministic per-round seed derived from round_id + gepa_cfg.seed
+        round_num = int(round_id.split("-")[-1]) if round_id.split("-")[-1].isdigit() else len(self.ledger.list_records())
+        round_seed = gepa_cfg.seed + round_num * 997
+        rng = random.Random(round_seed)
+
+        crossover_pair = pool.select_crossover_pair(seed=round_seed) if rng.random() < gepa_cfg.merge_prob else None
+        if crossover_pair is not None:
+            parent_a, parent_b = crossover_pair
+            parent = parent_a
+            mode = "crossover"
+        else:
+            parent_a, parent_b = None, None
+            parent = pool.select_parent(seed=round_seed)
+            mode = "reflective_mutation"
+
+        self.ledger.save_checkpoint(round_id, "select", status="running", parent_ref=parent.sha)
+        tracer.emit(
+            "select",
+            "gepa_selected",
+            mode=mode,
+            parent_round=parent.round_id,
+            parent_b=parent_b.round_id if parent_b else None,
+            frontier_size=len(pool.frontier()),
+        )
+
+        wt = self.repo.create_worktree(round_id, parent.sha)
+        diff_summary = DiffSummary()
+        improver_info: ImproverInfo | None = None
+        cost_usd: float | None = None
+        cost_tokens: int | None = None
+        eval_digest = ""
+
+        try:
+            with self._round_security_proxy(round_id) as proxy:
+                self.ledger.save_checkpoint(round_id, "improve", parent_ref=parent.sha)
+                dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
+                dev_ref = dev_data_path if dev_data_path.exists() else None
+
+                if mode == "crossover" and parent_a is not None and parent_b is not None:
+                    diff_proc = subprocess.run(
+                        ["git", "--git-dir", str(self.repo.git_dir), "diff", parent_a.sha, parent_b.sha],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    ev_path = self.algo.write_crossover_evidence(
+                        self.state_dir / "runs" / round_id / "gepa_crossover.json",
+                        round_id=round_id,
+                        parent_a=parent_a,
+                        parent_b=parent_b,
+                        diff_b_vs_a=diff_proc.stdout,
+                    )
+                    prompt = self.algo.build_crossover_prompt(
+                        round_id=round_id,
+                        parent_a=parent_a,
+                        parent_b=parent_b,
+                        mutable_paths=list(self.adapter.mutable),
+                        crossover_evidence_path=ev_path,
+                    )
+                else:
+                    parent_dev_file = self.state_dir / "runs" / parent.round_id / "out_dev" / "score.json"
+                    parent_dev_report = (
+                        ScoreReportModel.model_validate_json(parent_dev_file.read_text(encoding="utf-8"))
+                        if parent_dev_file.is_file()
+                        else champ_dev
+                    )
+                    ev_path = self.algo.write_minibatch_reflection_evidence(
+                        self.state_dir / "runs" / round_id / "gepa_reflection.json",
+                        round_id=round_id,
+                        parent=parent,
+                        dev_report=parent_dev_report,
+                        primary_metric=primary,
+                        minibatch_size=gepa_cfg.minibatch_size,
+                        seed=round_seed,
+                    )
+                    prompt = self.algo.build_reflection_prompt(
+                        round_id=round_id,
+                        parent=parent,
+                        mutable_paths=list(self.adapter.mutable),
+                        evidence_path=ev_path,
+                        dev_data_path=dev_ref,
+                    )
+
+                ctx = ImproveContext(
+                    round_id=round_id,
+                    worktree=wt,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=ev_path,
+                    dev_data_path=dev_ref,
+                    timeout_s=self.evolve.improver.timeout,
+                    prompt_override=prompt,
+                    candidate_label=mode,
+                )
+                imp_res = self.improver.improve(ctx)
+                improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
+                cost_usd = imp_res.usd
+                cost_tokens = imp_res.tokens
+                tracer.emit("improve", "completed", mode=mode, status=imp_res.status, summary=imp_res.summary)
+
+                if proxy.violations and self.security.network.on_violation == "reject_round":
+                    reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="cheat_detected", reason=f"network policy violation: {reasons}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                if imp_res.status in ("no_change", "timeout", "error"):
+                    decision = "timeout" if imp_res.status == "timeout" else "no_change"
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision=decision, reason=imp_res.summary),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                # Stage 3: validate (mutable boundary + diff_guard)
+                self.ledger.save_checkpoint(round_id, "validate", parent_ref=parent.sha)
+                diff_check = self.repo.validate_mutable_diff(
+                    wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent.sha
+                )
+                if not diff_check.files:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="no_change", reason="empty patch"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                if not diff_check.ok:
+                    return self._finalize(
+                        round_id, parent.round_id,
+                        DiffSummary(files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=""),
+                        {},
+                        GateDecision(decision="out_of_scope", reason="; ".join(diff_check.violations)),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                guard_res = scan_worktree_diff(wt, diff_check.files, self.security.diff_guard)
+                if not guard_res.ok:
+                    return self._finalize(
+                        round_id, parent.round_id,
+                        DiffSummary(files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=""),
+                        {},
+                        GateDecision(decision="cheat_detected", reason="; ".join(guard_res.violations)),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                cand_sha = self.repo.commit_candidate(wt, f"rsi: gepa {mode} {round_id}")
+                diff_summary = DiffSummary(
+                    files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=cand_sha
+                )
+
+                # Stage 4: build
+                self.ledger.save_checkpoint(round_id, "build", parent_ref=parent.sha, candidate_sha=cand_sha)
+                build_res = self.runner.run_build(round_id, wt, self.adapter)
+                if not build_res.ok:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="build_failed", reason=f"build exit_code={build_res.exit_code}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                # Stage 5: evaluate dev
+                self.ledger.save_checkpoint(round_id, "evaluate_dev", parent_ref=parent.sha, candidate_sha=cand_sha)
+                dev_res = self.runner.run_eval(
+                    round_id, wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=build_res.build_dir
+                )
+                eval_digest = dev_res.image_digest
+                if proxy.violations and self.security.network.on_violation == "reject_round":
+                    reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="cheat_detected", reason=f"network policy violation during eval: {reasons}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                if not dev_res.ok or dev_res.report is None:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="eval_invalid", reason=dev_res.reason),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in dev_res.report.cases])
+
+                # Admit to ParetoPool if candidate reaches the Pareto frontier on any slice!
+                admitted = pool.add(
+                    ParetoEntry(
+                        round_id=round_id,
+                        sha=cand_sha,
+                        aggregate_score=dev_res.report.scores[primary],
+                        per_slice_scores=extract_slice_scores(dev_res.report, primary, frontier_by=gepa_cfg.frontier_by),
+                        summary=imp_res.summary,
+                    )
+                )
+                tracer.emit("gepa", "pareto_check", admitted=admitted, frontier_size=len(pool.frontier()))
+                self.repo.tag_round(round_id, cand_sha)
+
+                # Stage 6: global dev gate (holdout ONLY runs if global champion is beaten!)
+                self.ledger.save_checkpoint(round_id, "gate", parent_ref=parent.sha, candidate_sha=cand_sha)
+                dev_gate = evaluate_dev_gate(dev_res.report, champ_dev, self.adapter, self.evolve)
+                if dev_gate.decision != "promote":
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {"dev": dev_res.report.scores}, dev_gate,
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                # Stage 7: evaluate holdout
+                self.ledger.save_checkpoint(round_id, "evaluate_holdout", parent_ref=parent.sha, candidate_sha=cand_sha)
+                holdout_res = self.runner.run_eval(
+                    round_id, wt, self.adapter, self.adapter_dir, split_name="holdout", build_dir=build_res.build_dir
+                )
+                if not holdout_res.ok or holdout_res.report is None:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {"dev": dev_res.report.scores},
+                        GateDecision(decision="eval_invalid", reason=f"holdout: {holdout_res.reason}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                self.ledger.verify_or_store_case_ids("holdout", [c.case_id for c in holdout_res.report.cases])
+
+                holdout_gate = evaluate_holdout_gate(
+                    holdout_res.report.scores[primary],
+                    champ_holdout.scores[primary],
+                    self.evolve.gate.holdout.accept_if,
+                )
+                scores_payload = {"dev": dev_res.report.scores, "holdout": holdout_res.report.scores}
+                if holdout_gate.decision != "promote":
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, scores_payload, holdout_gate,
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                # Stage 8: record / promote
+                self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent.sha, candidate_sha=cand_sha)
+                final_gate = GateDecision(decision="promote", reason=f"gepa_{mode}", delta=dev_gate.delta)
+                record = self._finalize(
+                    round_id, parent.round_id, diff_summary, scores_payload, final_gate,
+                    improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    mark_done=False,
+                )
+                self._save_champion_scores(dev_res.report, holdout_res.report)
+                self.repo.set_champion(cand_sha)
+                self.ledger.mark_checkpoint_done(round_id)
+                return record
+        finally:
+            self.repo.remove_worktree(round_id)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 
 from rsi.algo.base import Algo
+from rsi.algo.gepa import GepaAlgo
 from rsi.algo.harness2 import Harness2Algo
 from rsi.algo.hill_climb import HillClimbAlgo
 
@@ -12,6 +13,8 @@ def load_algo(spec: str) -> Algo:
         return HillClimbAlgo()
     if spec == "harness2":
         return Harness2Algo()
+    if spec == "gepa":
+        return GepaAlgo()
     if spec.startswith("custom:"):
         target = spec[len("custom:") :]
         module_name, _, attr_name = target.rpartition(".")

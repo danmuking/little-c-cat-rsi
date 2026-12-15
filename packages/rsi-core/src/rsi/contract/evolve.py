@@ -102,6 +102,15 @@ class SealedSpec(BaseModel):
     report_only: bool = True
 
 
+class GepaSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minibatch_size: int = Field(default=8, ge=1)
+    merge_prob: float = Field(default=0.25, ge=0.0, le=1.0)
+    seed: int = 42
+    frontier_by: Literal["case", "group"] = "case"
+
+
 class EvolveConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -110,6 +119,7 @@ class EvolveConfig(BaseModel):
     improver: ImproverSpec = Field(default_factory=ImproverSpec)
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     harness2: Harness2Spec = Field(default_factory=Harness2Spec)
+    gepa: GepaSpec = Field(default_factory=GepaSpec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
     security: SecurityPolicySpec = Field(default_factory=SecurityPolicySpec)
