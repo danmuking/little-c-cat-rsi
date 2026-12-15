@@ -5,8 +5,10 @@ import json
 import os
 import random
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -509,15 +511,23 @@ class Scheduler:
 
         try:
             with self._round_security_proxy(round_id) as proxy:
-                # Stage 2-5 (Propose + Probe × K on dev ONLY — never holdout!)
+                # Stage 2-5 (Propose + Probe × K on dev ONLY — parallel when probe_concurrency > 1)
                 self.ledger.save_checkpoint(round_id, "improve", parent_ref=parent_sha)
+                git_lock = threading.Lock()
+                trace_lock = threading.Lock()
+
+                # Pre-create worktrees sequentially so git metadata never races
+                candidate_specs: list[tuple[int, str, str, str, Path]] = []
                 for idx in range(1, k + 1):
                     label = f"cand-{idx}"
                     wt_id = f"{round_id}-{label}"
                     perspective = perspectives[(idx - 1) % len(perspectives)]
                     wt = self.repo.create_worktree(wt_id, parent_sha)
                     created_worktrees.append(wt_id)
+                    candidate_specs.append((idx, label, wt_id, perspective, wt))
 
+                def _run_probe(spec: tuple[int, str, str, str, Path]) -> tuple[int, ProbeCandidate | None, ImproverInfo | None, float | None, int | None, bool, str]:
+                    idx, label, wt_id, perspective, wt = spec
                     prompt = self.algo.build_propose_prompt(
                         round_id=round_id,
                         candidate_label=label,
@@ -539,79 +549,103 @@ class Scheduler:
                         candidate_label=label,
                     )
                     imp_res = self.improver.improve(ctx)
-                    improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
-                    if imp_res.usd is not None:
-                        total_usd += imp_res.usd
-                        saw_usd = True
-                    if imp_res.tokens is not None:
-                        total_tokens += imp_res.tokens
-                        saw_tokens = True
-                    tracer.emit("propose", "completed", label=label, perspective=perspective, status=imp_res.status, summary=imp_res.summary)
+                    info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
+                    with trace_lock:
+                        tracer.emit("propose", "completed", label=label, perspective=perspective, status=imp_res.status, summary=imp_res.summary)
 
                     if proxy.violations and self.security.network.on_violation == "reject_round":
                         reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
-                        tracer.emit("security", "network_violation", label=label, reasons=reasons)
-                        return self._finalize(
-                            round_id, parent_round, DiffSummary(), {},
-                            GateDecision(decision="cheat_detected", reason=f"network policy violation: {reasons}"),
-                            improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
-                            time.monotonic() - t0, "", trace_rel, tracer,
-                        )
+                        return idx, None, info, imp_res.usd, imp_res.tokens, True, f"network policy violation: {reasons}"
 
                     if imp_res.status != "ok":
-                        continue
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
-                    diff_check = self.repo.validate_mutable_diff(
-                        wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
-                    )
+                    with git_lock:
+                        diff_check = self.repo.validate_mutable_diff(
+                            wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+                        )
                     if not diff_check.ok or not diff_check.files:
-                        tracer.emit("validate", "probe_rejected", label=label, ok=diff_check.ok, violations=diff_check.violations)
-                        continue
+                        with trace_lock:
+                            tracer.emit("validate", "probe_rejected", label=label, ok=diff_check.ok, violations=diff_check.violations)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
+
                     guard_res = scan_worktree_diff(wt, diff_check.files, self.security.diff_guard)
                     if not guard_res.ok:
-                        tracer.emit("security", "probe_diff_guard_violation", label=label, violations=guard_res.violations)
-                        continue
+                        with trace_lock:
+                            tracer.emit("security", "probe_diff_guard_violation", label=label, violations=guard_res.violations)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
-                    cand_sha = self.repo.commit_candidate(wt, f"rsi: harness2 {round_id} {label}")
+                    with git_lock:
+                        cand_sha = self.repo.commit_candidate(wt, f"rsi: harness2 {round_id} {label}")
                     diff_summary = DiffSummary(
                         files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=cand_sha
                     )
 
                     build_res = self.runner.run_build(wt_id, wt, self.adapter)
                     if not build_res.ok:
-                        tracer.emit("build", "probe_failed", label=label, exit_code=build_res.exit_code)
-                        continue
+                        with trace_lock:
+                            tracer.emit("build", "probe_failed", label=label, exit_code=build_res.exit_code)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     dev_res = self.runner.run_eval(
                         wt_id, wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=build_res.build_dir
                     )
                     if proxy.violations and self.security.network.on_violation == "reject_round":
                         reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
-                        return self._finalize(
-                            round_id, parent_round, diff_summary, {},
-                            GateDecision(decision="cheat_detected", reason=f"network policy violation during probe: {reasons}"),
-                            improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
-                            time.monotonic() - t0, dev_res.image_digest, trace_rel, tracer,
-                        )
+                        return idx, None, info, imp_res.usd, imp_res.tokens, True, f"network policy violation during probe: {reasons}"
                     if not dev_res.ok or dev_res.report is None:
-                        tracer.emit("probe", "eval_invalid", label=label, reason=dev_res.reason)
-                        continue
-                    self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in dev_res.report.cases])
+                        with trace_lock:
+                            tracer.emit("probe", "eval_invalid", label=label, reason=dev_res.reason)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
-                    probes.append(
-                        ProbeCandidate(
-                            label=label,
-                            perspective=perspective,
-                            sha=cand_sha,
-                            diff=diff_summary,
-                            summary=imp_res.summary,
-                            dev_report=dev_res.report,
-                            probe_traces=dev_res.probe_traces,
-                            build_dir=build_res.build_dir,
-                            image_digest=dev_res.image_digest,
-                        )
+                    with git_lock:
+                        self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in dev_res.report.cases])
+
+                    cand = ProbeCandidate(
+                        label=label,
+                        perspective=perspective,
+                        sha=cand_sha,
+                        diff=diff_summary,
+                        summary=imp_res.summary,
+                        dev_report=dev_res.report,
+                        probe_traces=dev_res.probe_traces,
+                        build_dir=build_res.build_dir,
+                        image_digest=dev_res.image_digest,
                     )
-                    tracer.emit("probe", "scored", label=label, dev_score=dev_res.report.scores[primary])
+                    with trace_lock:
+                        tracer.emit("probe", "scored", label=label, dev_score=dev_res.report.scores[primary])
+                    return idx, cand, info, imp_res.usd, imp_res.tokens, False, ""
+
+                workers = min(k, max(1, self.evolve.harness2.probe_concurrency))
+                if workers > 1:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        results = list(pool.map(_run_probe, candidate_specs))
+                else:
+                    results = [_run_probe(sp) for sp in candidate_specs]
+
+                results.sort(key=lambda r: r[0])
+                cheat_reason = ""
+                for _idx, cand, info, usd_v, tok_v, is_cheat, c_reason in results:
+                    if info is not None:
+                        improver_info = info
+                    if usd_v is not None:
+                        total_usd += usd_v
+                        saw_usd = True
+                    if tok_v is not None:
+                        total_tokens += tok_v
+                        saw_tokens = True
+                    if is_cheat and not cheat_reason:
+                        cheat_reason = c_reason
+                    if cand is not None:
+                        probes.append(cand)
+
+                if cheat_reason:
+                    return self._finalize(
+                        round_id, parent_round, DiffSummary(), {},
+                        GateDecision(decision="cheat_detected", reason=cheat_reason),
+                        improver_info, total_usd if saw_usd else None, total_tokens if saw_tokens else None,
+                        time.monotonic() - t0, "", trace_rel, tracer,
+                    )
 
                 if not probes:
                     return self._finalize(
