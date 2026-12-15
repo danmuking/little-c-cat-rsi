@@ -126,7 +126,18 @@ uv run rsi report --adapter adapters/workbuddy_bench
 | `rsi init --adapter <dir>` | 初始化 `.rsi/artifact.git` 与 `ledger.db` |
 | `rsi validate --adapter <dir>` | 校验 `adapter.yaml` 与 `evolve.yaml`（支持 `--export-schemas <dir>`） |
 | `rsi baseline --adapter <dir>` | 空转评测基线（不调改进者） |
-| `rsi run --adapter <dir> [--rounds N]` | 运行改进循环（支持中断后自动清理残留并续跑） |
+| `rsi run --adapter <dir> [--rounds N] [--policy policy.yaml]` | 运行改进循环（支持中断续跑与全局防作弊策略） |
 | `rsi status --adapter <dir>` | 查看当前轮次、晋级数、冠军与花费 |
 | `rsi promote --adapter <dir> --round <id>` | 手动晋级指定轮次为冠军（同步更新 ledger 与 tag） |
 | `rsi report --adapter <dir>` | 输出完整 JSON 运行报告与重放冠军 |
+
+---
+
+## 防作弊与网络安全策略（白名单 / 黑名单 / 全局策略）
+
+为防止 Agent 在改进或评测阶段利用网络下载原始数据集或硬编码题目，基座内置两层可配置防作弊策略（支持在 `evolve.yaml` 配置，也可通过 `--policy policy.yaml` 传入全局只读策略，见 `policy.example.yaml`）：
+
+- **优先级**：`blocklist > allowlist > default_action`（推荐全局 `default_action: deny`）。
+- **只紧不松合并**：全局策略与适配器策略合并时，适配器只能追加黑名单或收窄白名单，无法解除全局黑名单或放宽全局 `deny`。
+- **宿主机策略代理（`PolicyProxyServer`）**：每轮自动拉起本地受控 HTTP 代理（环境变量 `RSI_POLICY_PROXY_URL`），按 `host + method + path` 校验请求、拒绝 `CONNECT` 任意隧道、在宿主机自动注入 `Authorization`（API Key 不进容器），所有访问写入 `.rsi/runs/<round_id>/proxy_audit.jsonl`。当 `on_violation: reject_round` 时，任何越权联网尝试直接将本轮判为 `cheat_detected`。
+- **静态 Diff 防作弊门禁（`diff_guard`）**：在 `validate` 阶段扫描候选改动内容，命中 `blocked_patterns` 直接拦截并记 `cheat_detected`。

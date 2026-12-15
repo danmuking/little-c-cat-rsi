@@ -31,3 +31,22 @@ gate:
     accept_if: ">= champion - 0.01"
 sealed:
   report_only: true
+security:
+  network:
+    default_action: deny
+    on_violation: reject_round
+    blocklist:
+      - "*huggingface.co*"
+      - "*hf-mirror.com*"
+      - "*github.com/Tencent/workbuddy-bench*"
+      - "*raw.githubusercontent.com*"
+    allowlist:
+      - host: "tokenlink.woa.com"
+        methods: ["POST"]
+        paths: ["/openapi/v1/chat/completions"]
+  diff_guard:
+    enabled: true
+    blocked_patterns:
+      - "huggingface\\.co"
+      - "hf-mirror\\.com"
+      - "workbuddy-bench"

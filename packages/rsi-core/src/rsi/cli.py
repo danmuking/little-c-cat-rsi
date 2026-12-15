@@ -7,7 +7,7 @@ from typing import Optional
 import typer
 import yaml
 
-from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve
+from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve, load_security_policy
 from rsi.ledger import LedgerStore
 from rsi.scheduler import Scheduler
 from rsi.versions import ArtifactRepo
@@ -111,11 +111,14 @@ def init_cmd(
 @app.command("validate")
 def validate_cmd(
     adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    policy: Optional[Path] = typer.Option(None, "--policy", help="Optional global security policy YAML"),
     export_schemas: Optional[Path] = typer.Option(None, "--export-schemas", help="Optional dir to write JSON Schemas"),
 ) -> None:
-    """Validate adapter.yaml and evolve.yaml contracts."""
+    """Validate adapter.yaml, evolve.yaml, and optional global policy.yaml contracts."""
     ad = load_adapter(adapter / "adapter.yaml")
     ev = load_evolve(adapter / "evolve.yaml")
+    if policy is not None:
+        load_security_policy(policy)
     if export_schemas is not None:
         export_json_schemas(export_schemas)
     typer.echo(f"ok  adapter={ad.name}  algo={ev.algo}  primary={ad.score.primary}")
@@ -140,9 +143,10 @@ def run_cmd(
     adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
     rounds: Optional[int] = typer.Option(None, "--rounds", help="Target total rounds"),
     state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    policy: Optional[Path] = typer.Option(None, "--policy", help="Optional global security policy YAML"),
 ) -> None:
     """Execute RSI improvement rounds (resumes cleanly after interruption)."""
-    sched = Scheduler(adapter, state_dir=state_dir)
+    sched = Scheduler(adapter, state_dir=state_dir, global_policy_path=policy)
     recs = sched.run_rounds(rounds=rounds)
     primary = sched.adapter.score.primary
     for r in recs:

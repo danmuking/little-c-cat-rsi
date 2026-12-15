@@ -1,0 +1,22 @@
+# Global RSI Security Policy example (pass via: rsi run --adapter ... --policy policy.yaml)
+# Precedence: blocklist > allowlist > default_action
+# Merging rule: adapter-level security can only tighten, never loosen global rules.
+security:
+  network:
+    default_action: deny              # deny (recommended) | allow
+    on_violation: reject_round        # reject_round (cheat_detected) | block_only
+    blocklist:
+      - "*huggingface.co*"
+      - "*hf-mirror.com*"
+      - "*github.com/Tencent/workbuddy-bench*"
+      - "*raw.githubusercontent.com*"
+    allowlist:
+      - host: "tokenlink.woa.com"
+        methods: ["POST"]
+        paths: ["/openapi/v1/chat/completions"]
+  diff_guard:
+    enabled: true
+    blocked_patterns:
+      - "huggingface\\.co"
+      - "hf-mirror\\.com"
+      - "workbuddy-bench"
