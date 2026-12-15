@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rsi_eval.caseset import JsonlCaseSet
 from rsi_eval.loader import Loader
-from rsi_eval.sampler import FullSampler
+from rsi_eval.sampler import FullSampler, Sampler, SubsetSampler
 from rsi_eval.types import Case, CaseResult
 
 
@@ -23,12 +23,19 @@ def run(
     parser.add_argument("--repeats", type=int, default=1, help="Number of evaluation repeats")
     parser.add_argument("--concurrency", type=int, default=8, help="Worker thread count")
     parser.add_argument("--timeout", type=float, default=60.0, help="Per-case timeout seconds")
+    parser.add_argument("--subset-ids", default=None, help="Optional comma-separated case_ids for minibatch evaluation")
     args = parser.parse_args(argv)
 
     caseset = JsonlCaseSet(args.split, manifest_path=args.manifest)
+    sampler: Sampler
+    if args.subset_ids:
+        ids = [tok.strip() for tok in args.subset_ids.split(",") if tok.strip()]
+        sampler = SubsetSampler(caseset, ids=ids)
+    else:
+        sampler = FullSampler(caseset)
     loader = Loader(
         caseset,
-        FullSampler(caseset),
+        sampler,
         evaluate,
         concurrency=args.concurrency,
         timeout=args.timeout,

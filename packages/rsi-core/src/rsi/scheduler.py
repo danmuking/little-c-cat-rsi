@@ -823,6 +823,10 @@ class Scheduler:
         champ_dev, champ_holdout = self._load_champion_scores()
         primary = self.adapter.score.primary
         gepa_cfg = self.evolve.gepa
+        exp_store = ExperienceStore(
+            self.state_dir / "EXPERIENCE.md",
+            max_chars=self.evolve.harness2.experience_max_chars,
+        )
         pool = ParetoPool(self.state_dir / "gepa_pool.json")
         if len(pool) == 0:
             pool.add(
@@ -873,6 +877,8 @@ class Scheduler:
                 dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
                 dev_ref = dev_data_path if dev_data_path.exists() else None
 
+                minibatch_ids: list[str] = []
+                parent_dev_report = champ_dev
                 if mode == "crossover" and parent_a is not None and parent_b is not None:
                     diff_proc = subprocess.run(
                         ["git", "--git-dir", str(self.repo.git_dir), "diff", parent_a.sha, parent_b.sha],
@@ -901,7 +907,7 @@ class Scheduler:
                         if parent_dev_file.is_file()
                         else champ_dev
                     )
-                    ev_path = self.algo.write_minibatch_reflection_evidence(
+                    ev_path, minibatch_ids = self.algo.write_minibatch_reflection_evidence(
                         self.state_dir / "runs" / round_id / "gepa_reflection.json",
                         round_id=round_id,
                         parent=parent,
@@ -916,6 +922,7 @@ class Scheduler:
                         mutable_paths=list(self.adapter.mutable),
                         evidence_path=ev_path,
                         dev_data_path=dev_ref,
+                        experience_path=exp_store.path if exp_store.path.is_file() else None,
                     )
 
                 ctx = ImproveContext(
@@ -926,6 +933,7 @@ class Scheduler:
                     dev_data_path=dev_ref,
                     timeout_s=self.evolve.improver.timeout,
                     prompt_override=prompt,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
                     candidate_label=mode,
                 )
                 imp_res = self.improver.improve(ctx)
@@ -994,7 +1002,48 @@ class Scheduler:
                         improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
                     )
 
-                # Stage 5: evaluate dev
+                # Stage 5a: optional GEPA two-stage minibatch fast screening
+                if gepa_cfg.minibatch_eval and minibatch_ids:
+                    mb_res = self.runner.run_eval(
+                        round_id,
+                        wt,
+                        self.adapter,
+                        self.adapter_dir,
+                        split_name="dev",
+                        build_dir=build_res.build_dir,
+                        subset_ids=minibatch_ids,
+                    )
+                    if proxy.violations and self.security.network.on_violation == "reject_round":
+                        reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                        return self._finalize(
+                            round_id, parent.round_id, diff_summary, {},
+                            GateDecision(decision="cheat_detected", reason=f"network policy violation during minibatch: {reasons}"),
+                            improver_info, cost_usd, cost_tokens, time.monotonic() - t0, mb_res.image_digest, trace_rel, tracer,
+                        )
+                    if not mb_res.ok or mb_res.report is None:
+                        return self._finalize(
+                            round_id, parent.round_id, diff_summary, {},
+                            GateDecision(decision="eval_invalid", reason=f"minibatch: {mb_res.reason}"),
+                            improver_info, cost_usd, cost_tokens, time.monotonic() - t0, mb_res.image_digest, trace_rel, tracer,
+                        )
+                    parent_by_id = {c.case_id: c.scores[primary] for c in parent_dev_report.cases}
+                    parent_mb_vals = [parent_by_id[cid] for cid in minibatch_ids if cid in parent_by_id]
+                    parent_mb_avg = sum(parent_mb_vals) / len(parent_mb_vals) if parent_mb_vals else parent.aggregate_score
+                    cand_mb_score = mb_res.report.scores[primary]
+                    tracer.emit("gepa", "minibatch_screened", cand=cand_mb_score, parent=parent_mb_avg, size=len(minibatch_ids))
+                    if cand_mb_score <= parent_mb_avg:
+                        self.repo.tag_round(round_id, cand_sha)
+                        return self._finalize(
+                            round_id, parent.round_id, diff_summary, {"dev_minibatch": mb_res.report.scores},
+                            GateDecision(
+                                decision="reject",
+                                reason=f"gepa minibatch screening {cand_mb_score:.4f} <= parent {parent_mb_avg:.4f}",
+                                delta=cand_mb_score - parent_mb_avg,
+                            ),
+                            improver_info, cost_usd, cost_tokens, time.monotonic() - t0, mb_res.image_digest, trace_rel, tracer,
+                        )
+
+                # Stage 5b: evaluate full dev
                 self.ledger.save_checkpoint(round_id, "evaluate_dev", parent_ref=parent.sha, candidate_sha=cand_sha)
                 dev_res = self.runner.run_eval(
                     round_id, wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=build_res.build_dir
@@ -1057,12 +1106,19 @@ class Scheduler:
                 )
                 scores_payload = {"dev": dev_res.report.scores, "holdout": holdout_res.report.scores}
                 if holdout_gate.decision != "promote":
+                    exp_store.append_lesson(
+                        round_id=round_id,
+                        decision="overfit",
+                        delta=dev_gate.delta,
+                        summary=f"GEPA ({mode}) overfit: {imp_res.summary}",
+                        files=diff_check.files,
+                    )
                     return self._finalize(
                         round_id, parent.round_id, diff_summary, scores_payload, holdout_gate,
                         improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
                     )
 
-                # Stage 8: record / promote
+                # Stage 8: record / promote + EXPERIENCE.md
                 self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent.sha, candidate_sha=cand_sha)
                 final_gate = GateDecision(decision="promote", reason=f"gepa_{mode}", delta=dev_gate.delta)
                 record = self._finalize(
@@ -1072,6 +1128,13 @@ class Scheduler:
                 )
                 self._save_champion_scores(dev_res.report, holdout_res.report)
                 self.repo.set_champion(cand_sha)
+                exp_store.append_lesson(
+                    round_id=round_id,
+                    decision="promote",
+                    delta=dev_gate.delta,
+                    summary=f"GEPA ({mode}) promoted: {imp_res.summary}",
+                    files=diff_check.files,
+                )
                 self.ledger.mark_checkpoint_done(round_id)
                 return record
         finally:

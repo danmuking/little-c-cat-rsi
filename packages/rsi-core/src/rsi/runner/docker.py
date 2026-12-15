@@ -171,6 +171,7 @@ class DockerRunner:
         *,
         split_name: Literal["dev", "holdout"],
         build_dir: Path | None = None,
+        subset_ids: list[str] | None = None,
     ) -> EvalRunResult:
         t0 = time.monotonic()
         image_digest = self.resolve_image_digest(adapter.evaluate.image)
@@ -211,6 +212,7 @@ class DockerRunner:
                     manifest_container_path = "/data/split/cases.jsonl"
             os.chmod(stage_dir, 0o700)
 
+            subset_csv = ",".join(subset_ids) if subset_ids else ""
             placeholders = {
                 "split": "/data/split/split.jsonl",
                 "manifest": manifest_container_path,
@@ -218,18 +220,26 @@ class DockerRunner:
                 "candidate": "/workspace/candidate",
                 "repeats": str(adapter.noise.repeats),
                 "split_name": split_name,
+                "subset_ids": subset_csv,
             }
             expanded_cmd: list[str] = []
             raw_cmd = list(adapter.evaluate.command)
             idx = 0
             while idx < len(raw_cmd):
                 tok = raw_cmd[idx]
-                # Omit "--manifest {manifest}" pair cleanly when no manifest is configured
                 if (
                     not manifest_container_path
                     and tok == "--manifest"
                     and idx + 1 < len(raw_cmd)
                     and raw_cmd[idx + 1] == "{manifest}"
+                ):
+                    idx += 2
+                    continue
+                if (
+                    not subset_csv
+                    and tok == "--subset-ids"
+                    and idx + 1 < len(raw_cmd)
+                    and raw_cmd[idx + 1] == "{subset_ids}"
                 ):
                     idx += 2
                     continue

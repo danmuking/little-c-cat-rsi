@@ -116,6 +116,7 @@ class ExternalHarnessRunner:
         *,
         split_name: Literal["dev", "holdout"],
         build_dir: Path | None = None,
+        subset_ids: list[str] | None = None,
     ) -> EvalRunResult:
         t0 = time.monotonic()
         split_rel = adapter.splits.dev if split_name == "dev" else adapter.splits.holdout
@@ -142,6 +143,7 @@ class ExternalHarnessRunner:
             if m_src.is_file():
                 manifest_path = str(m_src)
 
+        subset_csv = ",".join(subset_ids) if subset_ids else ""
         placeholders = {
             "split": str(split_src),
             "manifest": manifest_path,
@@ -149,6 +151,7 @@ class ExternalHarnessRunner:
             "candidate": str(worktree.resolve()),
             "repeats": str(adapter.noise.repeats),
             "split_name": split_name,
+            "subset_ids": subset_csv,
         }
 
         expanded_cmd: list[str] = []
@@ -157,6 +160,9 @@ class ExternalHarnessRunner:
         while idx < len(raw_cmd):
             tok = raw_cmd[idx]
             if not manifest_path and tok == "--manifest" and idx + 1 < len(raw_cmd) and raw_cmd[idx + 1] == "{manifest}":
+                idx += 2
+                continue
+            if not subset_csv and tok == "--subset-ids" and idx + 1 < len(raw_cmd) and raw_cmd[idx + 1] == "{subset_ids}":
                 idx += 2
                 continue
             out_tok = tok

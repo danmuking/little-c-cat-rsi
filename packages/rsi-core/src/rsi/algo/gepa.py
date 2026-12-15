@@ -175,15 +175,17 @@ class GepaAlgo:
         primary_metric: str,
         minibatch_size: int,
         seed: int,
-    ) -> Path:
+    ) -> tuple[Path, list[str]]:
         rng = random.Random(seed)
         cases_payload: list[dict[str, Any]] = []
+        minibatch_ids: list[str] = []
         if dev_report is not None:
             failing = [c for c in dev_report.cases if c.failures or c.scores[primary_metric] < 1.0]
             passing = [c for c in dev_report.cases if c not in failing]
             rng.shuffle(failing)
             rng.shuffle(passing)
             selected = (failing + passing)[:minibatch_size]
+            minibatch_ids = [c.case_id for c in selected]
             cases_payload = [
                 {
                     "case_id": c.case_id,
@@ -200,11 +202,12 @@ class GepaAlgo:
             "parent_round": parent.round_id,
             "parent_aggregate": parent.aggregate_score,
             "parent_slice_scores": parent.per_slice_scores,
+            "minibatch_ids": minibatch_ids,
             "minibatch_cases": cases_payload,
         }
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return out_path
+        return out_path, minibatch_ids
 
     def build_reflection_prompt(
         self,
@@ -214,12 +217,15 @@ class GepaAlgo:
         mutable_paths: list[str],
         evidence_path: Path,
         dev_data_path: Path | None,
+        experience_path: Path | None = None,
     ) -> str:
         lines = [
             f"[GEPA Reflective Mutation | {round_id} | parent={parent.round_id}]",
             f"You may ONLY edit files matching these mutable paths: {', '.join(mutable_paths)}.",
             f"Read the minibatch execution diagnostics & slice scores at: {evidence_path}",
         ]
+        if experience_path is not None and experience_path.is_file():
+            lines.append(f"Read accumulated transferable lessons (EXPERIENCE.md, read-only) at: {experience_path}")
         if dev_data_path is not None:
             lines.append(f"Read-only dev split reference: {dev_data_path}")
         lines.append(

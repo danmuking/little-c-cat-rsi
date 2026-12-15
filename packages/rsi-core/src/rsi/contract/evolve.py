@@ -106,6 +106,7 @@ class GepaSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     minibatch_size: int = Field(default=8, ge=1)
+    minibatch_eval: bool = False
     merge_prob: float = Field(default=0.25, ge=0.0, le=1.0)
     seed: int = 42
     frontier_by: Literal["case", "group"] = "case"
