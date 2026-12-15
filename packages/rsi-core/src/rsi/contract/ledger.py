@@ -28,6 +28,7 @@ class GateDecision(BaseModel):
         "build_failed",
         "eval_invalid",
         "timeout",
+        "cheat_detected",
     ]
     reason: str
     delta: float | None = None

@@ -8,6 +8,13 @@ from rsi.contract.evidence import EvidenceBundle, EvidenceCase
 from rsi.contract.evolve import EvolveConfig, load_evolve
 from rsi.contract.ledger import CostInfo, DiffSummary, GateDecision, ImproverInfo, LedgerRecord
 from rsi.contract.score import CaseScoreModel, FailureItemModel, ScoreReportModel, validate_score_report
+from rsi.contract.security import (
+    AllowlistRule,
+    DiffGuardSpec,
+    NetworkPolicySpec,
+    SecurityPolicySpec,
+    load_security_policy,
+)
 
 
 def export_json_schemas(out_dir: Path) -> list[Path]:
@@ -32,8 +39,10 @@ def export_json_schemas(out_dir: Path) -> list[Path]:
 
 __all__ = [
     "AdapterConfig",
+    "AllowlistRule",
     "CaseScoreModel",
     "CostInfo",
+    "DiffGuardSpec",
     "DiffSummary",
     "EvidenceBundle",
     "EvidenceCase",
@@ -42,9 +51,12 @@ __all__ = [
     "GateDecision",
     "ImproverInfo",
     "LedgerRecord",
+    "NetworkPolicySpec",
     "ScoreReportModel",
+    "SecurityPolicySpec",
     "export_json_schemas",
     "load_adapter",
     "load_evolve",
+    "load_security_policy",
     "validate_score_report",
 ]

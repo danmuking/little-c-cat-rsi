@@ -8,6 +8,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from rsi.contract.security import SecurityPolicySpec
+
 _ACCEPT_IF_RE = re.compile(
     r"^\s*(>=|<=|>|<)\s*"
     r"(?:(champion)(?:\s*([+-])\s*(\d+(?:\.\d+)?))?|(-?\d+(?:\.\d+)?))\s*$"
@@ -110,6 +112,7 @@ class EvolveConfig(BaseModel):
     harness2: Harness2Spec = Field(default_factory=Harness2Spec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
+    security: SecurityPolicySpec = Field(default_factory=SecurityPolicySpec)
 
     @model_validator(mode="after")
     def _validate_algo_budget(self) -> EvolveConfig:
