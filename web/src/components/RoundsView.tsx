@@ -1,11 +1,17 @@
 import React, { useMemo, useState } from "react";
 import { IconCrown, IconSearch } from "../icons";
-import type { RoundRecord } from "../types";
+import {
+  deriveRoundStages,
+  PIPELINE_STAGES,
+  type CheckpointInfo,
+  type RoundRecord,
+} from "../types";
 
 type SortKey = "round" | "dev" | "holdout" | "delta" | "cost" | "wall_s";
 
 interface Props {
   rounds: RoundRecord[];
+  checkpoints: Record<string, CheckpointInfo>;
   primaryMetric: string;
   championRound: string | null;
   selectedRoundId: string | null;
@@ -19,6 +25,7 @@ const fmt = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(4))
 
 export const RoundsView: React.FC<Props> = ({
   rounds,
+  checkpoints,
   primaryMetric,
   championRound,
   selectedRoundId,
@@ -107,7 +114,7 @@ export const RoundsView: React.FC<Props> = ({
   const sortArrow = (k: SortKey) => (sortKey === k ? (sortAsc ? " ↑" : " ↓") : "");
 
   return (
-    <div className="card">
+    <div className="card view-enter">
       <div className="toolbar">
         <div className="search-wrap">
           <IconSearch size={15} />
@@ -151,7 +158,7 @@ export const RoundsView: React.FC<Props> = ({
       </div>
 
       <div style={{ fontSize: 12, color: "var(--ink-muted)", marginBottom: 10 }}>
-        共显示 <strong className="mono">{filtered.length}</strong> / {rounds.length} 轮 · 点击任意行查看完整 8 阶段 Trace 时间轴
+        共显示 <strong className="mono">{filtered.length}</strong> / {rounds.length} 轮 · 每行右侧 8 颗菱形节点实时映射 8 阶段执行状态（悬停看阶段名，点击行打开 Trace）
       </div>
 
       <div className="table-wrap">
@@ -161,7 +168,7 @@ export const RoundsView: React.FC<Props> = ({
               <th className="sortable" onClick={() => toggleSort("round")}>
                 轮次{sortArrow("round")}
               </th>
-              <th>谱系</th>
+              <th>8 阶段执行进度</th>
               <th>算法</th>
               <th>代码改动</th>
               <th className="sortable" onClick={() => toggleSort("dev")}>
@@ -174,10 +181,7 @@ export const RoundsView: React.FC<Props> = ({
                 holdout{sortArrow("holdout")}
               </th>
               <th className="sortable" onClick={() => toggleSort("cost")}>
-                成本{sortArrow("cost")}
-              </th>
-              <th className="sortable" onClick={() => toggleSort("wall_s")}>
-                耗时{sortArrow("wall_s")}
+                成本 / 耗时{sortArrow("cost")}
               </th>
               <th>判定</th>
               <th>理由</th>
@@ -186,7 +190,7 @@ export const RoundsView: React.FC<Props> = ({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={11} style={{ textAlign: "center", padding: 28, color: "var(--ink-muted)" }}>
+                <td colSpan={10} style={{ textAlign: "center", padding: 28, color: "var(--ink-muted)" }}>
                   没有匹配的轮次记录
                 </td>
               </tr>
@@ -196,6 +200,7 @@ export const RoundsView: React.FC<Props> = ({
                 const ho = r.scores?.holdout?.[primaryMetric];
                 const isChamp = r.round === championRound;
                 const isSelected = r.round === selectedRoundId;
+                const stages = deriveRoundStages(r, checkpoints[r.round], primaryMetric);
                 return (
                   <tr
                     key={r.round}
@@ -203,15 +208,26 @@ export const RoundsView: React.FC<Props> = ({
                     onClick={() => onSelectRound(r.round)}
                   >
                     <td className="mono">
-                      <strong>{r.round}</strong>
-                      {isChamp && (
-                        <span style={{ marginLeft: 6, color: "var(--emerald)" }} title="当前冠军">
-                          <IconCrown size={13} />
-                        </span>
-                      )}
+                      <div>
+                        <strong>{r.round}</strong>
+                        {isChamp && (
+                          <span style={{ marginLeft: 6, color: "var(--emerald)" }} title="当前冠军">
+                            <IconCrown size={13} />
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>← {r.parent}</div>
                     </td>
-                    <td className="mono" style={{ color: "var(--ink-muted)", fontSize: 12 }}>
-                      {r.parent}
+                    <td>
+                      <div className="mini-stage-chain" aria-label="8 阶段进度">
+                        {stages.map((st, idx) => (
+                          <span
+                            key={PIPELINE_STAGES[idx].key}
+                            className={`mini-diamond st-${st}`}
+                            title={`${idx + 1}. ${PIPELINE_STAGES[idx].label} (${PIPELINE_STAGES[idx].short}): ${st}`}
+                          />
+                        ))}
+                      </div>
                     </td>
                     <td>
                       <span className="badge algo mono">{r.algo}</span>
@@ -234,11 +250,8 @@ export const RoundsView: React.FC<Props> = ({
                       )}
                     </td>
                     <td className="mono">{fmt(ho)}</td>
-                    <td className="mono" style={{ color: "var(--ink-dim)" }}>
-                      {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`}
-                    </td>
-                    <td className="mono" style={{ color: "var(--ink-dim)" }}>
-                      {r.cost.wall_s.toFixed(1)}s
+                    <td className="mono" style={{ color: "var(--ink-dim)", fontSize: 12 }}>
+                      {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`} · {r.cost.wall_s.toFixed(1)}s
                     </td>
                     <td>
                       <span className={`badge ${r.gate.decision} mono`}>{r.gate.decision}</span>

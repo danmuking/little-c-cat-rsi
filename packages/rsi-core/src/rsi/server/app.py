@@ -75,6 +75,8 @@ def create_dashboard_app(
 
         decisions = Counter(r.gate.decision for r in non_base)
         directives = [asdict(d) for d in Overseer().inspect(records)]
+        checkpoints = store.list_checkpoints()
+        active_cp = next((c for c in reversed(checkpoints) if c["status"] != "done"), None)
 
         return {
             "adapter": adapter.name,
@@ -91,14 +93,17 @@ def create_dashboard_app(
             },
             "decision_counts": dict(decisions),
             "directives": directives,
+            "active_round": active_cp,
         }
 
     @app.get("/api/rounds")
     def api_rounds() -> dict[str, Any]:
-        _, records = _get_records()
+        store, records = _get_records()
+        checkpoints = {c["round_id"]: c for c in store.list_checkpoints() if c["round_id"]}
         return {
             "primary_metric": primary,
             "records": [r.model_dump() for r in records],
+            "checkpoints": checkpoints,
         }
 
     @app.get("/api/rounds/{round_id}")
@@ -180,14 +185,28 @@ def create_dashboard_app(
     @app.get("/api/stream")
     async def api_stream() -> StreamingResponse:
         async def _event_gen():
-            last_count = -1
+            last_sig: tuple[int, str | None, str | None, str | None] | None = None
             while True:
-                _, records = _get_records()
-                if len(records) != last_count:
-                    last_count = len(records)
-                    payload = json.dumps({"count": last_count, "latest": records[-1].round if records else None})
+                store, records = _get_records()
+                cps = store.list_checkpoints()
+                active = next((c for c in reversed(cps) if c["status"] != "done"), None)
+                sig = (
+                    len(records),
+                    active["round_id"] if active else None,
+                    active["stage"] if active else None,
+                    active["status"] if active else None,
+                )
+                if sig != last_sig:
+                    last_sig = sig
+                    payload = json.dumps(
+                        {
+                            "count": len(records),
+                            "latest": records[-1].round if records else None,
+                            "active_round": active,
+                        }
+                    )
                     yield f"data: {payload}\n\n"
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(0.8)
 
         return StreamingResponse(_event_gen(), media_type="text/event-stream")
 

@@ -25,6 +25,7 @@ export const OverviewView: React.FC<Props> = ({
   onInspectRound,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [hoveredDecision, setHoveredDecision] = useState<string | null>(null);
 
   const copyText = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -45,11 +46,25 @@ export const OverviewView: React.FC<Props> = ({
   const totalDecisions = decisionEntries.reduce((acc, [, v]) => acc + v, 0);
   const recentRounds = [...rounds].reverse().slice(0, 6);
 
+  // Donut Ring Geometry
+  const R = 52;
+  const CIRC = 2 * Math.PI * R;
+  let accFraction = 0;
+  const donutSegments = decisionEntries.map(([k, v]) => {
+    const frac = totalDecisions > 0 ? v / totalDecisions : 0;
+    const len = Math.max(0, frac * CIRC - 3);
+    const offset = -accFraction * CIRC;
+    accFraction += frac;
+    return { key: k, count: v, frac, len, offset, color: DECISION_COLORS[k] ?? "var(--cyan)" };
+  });
+
+  const activeSeg = donutSegments.find((s) => s.key === hoveredDecision);
+
   return (
-    <div>
+    <div className="view-enter">
       {/* KPI Telemetry Strip */}
       <div className="grid4">
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">演进总轮次</div>
           <div className="stat-val mono">{overview.total_rounds}</div>
           <div className="stat-foot">
@@ -58,7 +73,7 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">晋级成功次数</div>
           <div className="stat-val mono" style={{ color: "var(--emerald)" }}>
             {overview.promotes}
@@ -69,7 +84,7 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">当前冠军版本</div>
           <div className="stat-val mono" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <IconCrown size={18} />
@@ -92,7 +107,7 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">累计推理开销</div>
           <div className="stat-val mono">${overview.total_cost_usd.toFixed(3)}</div>
           <div className="stat-foot mono">
@@ -102,7 +117,7 @@ export const OverviewView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Overseer + Decision Distribution */}
+      {/* Overseer + Circular Decision Donut */}
       <div className="grid2">
         <div className="card">
           <div className="card-header">
@@ -154,39 +169,66 @@ export const OverviewView: React.FC<Props> = ({
 
         <div className="card">
           <div className="card-header">
-            <div className="card-title">判定分布与门禁漏斗</div>
-            <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>点击标签跳转到对应轮次</span>
+            <div className="card-title">门禁判定环形分布</div>
+            <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>悬停或点击扇区直达对应轮次</span>
           </div>
 
           {totalDecisions === 0 ? (
             <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>暂无演进判定记录</div>
           ) : (
-            <>
-              <div className="seg-bar" role="img" aria-label="判定占比条">
-                {decisionEntries.map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="seg-part"
-                    title={`${k}: ${v} (${((v / totalDecisions) * 100).toFixed(1)}%)`}
-                    style={{
-                      width: `${(v / totalDecisions) * 100}%`,
-                      background: DECISION_COLORS[k] ?? "var(--cyan)",
-                    }}
-                  />
-                ))}
-              </div>
-              <div className="decision-pills">
-                {decisionEntries.map(([k, v]) => (
-                  <button key={k} className="decision-chip" onClick={() => onJumpDecision(k)}>
-                    <span className={`badge ${k} mono`}>{k}</span>
-                    <strong className="mono">{v}</strong>
+            <div className="donut-layout">
+              <svg viewBox="0 0 144 144" className="donut-svg" role="img" aria-label="判定环形图">
+                <circle cx="72" cy="72" r="64" fill="none" stroke="var(--border)" strokeWidth="1" strokeDasharray="3 5" className="orbit-spin-cw" />
+                <circle cx="72" cy="72" r={R} fill="none" stroke="var(--border)" strokeWidth="12" opacity="0.25" />
+                {donutSegments.map((seg) => {
+                  const isHov = hoveredDecision === seg.key;
+                  return (
+                    <circle
+                      key={seg.key}
+                      cx="72"
+                      cy="72"
+                      r={R}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth={isHov ? 15 : 12}
+                      strokeDasharray={`${seg.len} ${CIRC}`}
+                      strokeDashoffset={seg.offset}
+                      transform="rotate(-90 72 72)"
+                      style={{ cursor: "pointer", transition: "stroke-width 150ms ease, opacity 150ms ease" }}
+                      opacity={hoveredDecision && !isHov ? 0.35 : 1}
+                      onMouseEnter={() => setHoveredDecision(seg.key)}
+                      onMouseLeave={() => setHoveredDecision(null)}
+                      onClick={() => onJumpDecision(seg.key)}
+                    />
+                  );
+                })}
+                <text x="72" y="68" textAnchor="middle" fill="var(--ink)" fontSize="22" fontWeight="700" className="mono">
+                  {activeSeg ? activeSeg.count : totalDecisions}
+                </text>
+                <text x="72" y="86" textAnchor="middle" fill="var(--ink-muted)" fontSize="10.5" className="mono">
+                  {activeSeg ? `${Math.round(activeSeg.frac * 100)}%` : "TOTAL"}
+                </text>
+              </svg>
+
+              <div className="decision-pills" style={{ flex: 1 }}>
+                {donutSegments.map((seg) => (
+                  <button
+                    key={seg.key}
+                    className={`decision-chip ${hoveredDecision === seg.key ? "active" : ""}`}
+                    onMouseEnter={() => setHoveredDecision(seg.key)}
+                    onMouseLeave={() => setHoveredDecision(null)}
+                    onClick={() => onJumpDecision(seg.key)}
+                  >
+                    <span className="diamond-dot" style={{ background: seg.color }} />
+                    <span className="mono" style={{ fontWeight: 600 }}>{seg.key}</span>
+                    <strong className="mono">{seg.count}</strong>
                     <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 11.5 }}>
-                      {((v / totalDecisions) * 100).toFixed(0)}%
+                      {Math.round(seg.frac * 100)}%
                     </span>
                   </button>
                 ))}
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>

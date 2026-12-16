@@ -1,6 +1,15 @@
 export type TabKey = "overview" | "rounds" | "trends" | "slices";
 export type ThemeMode = "dark" | "light";
 
+export interface CheckpointInfo {
+  round_id: string;
+  stage: string;
+  status: string;
+  parent_ref: string;
+  candidate_sha: string | null;
+  updated_at: string;
+}
+
 export interface Directive {
   kind: string;
   severity: "info" | "warning" | "critical" | string;
@@ -23,6 +32,7 @@ export interface OverviewData {
   };
   decision_counts: Record<string, number>;
   directives: Directive[];
+  active_round?: CheckpointInfo | null;
 }
 
 export interface RoundRecord {
@@ -78,4 +88,65 @@ export interface SliceGroup {
   score: number;
   count: number;
   failed_cases: number;
+}
+
+export const PIPELINE_STAGES = [
+  { key: "select", short: "SELECT", label: "选父准备", env: "WSL 主控" },
+  { key: "improve", short: "PROPOSE", label: "AI 改写", env: "Worktree" },
+  { key: "validate", short: "GUARD", label: "校验防作弊", env: "Diff Guard" },
+  { key: "build", short: "BUILD", label: "构建打包", env: "WSL 主控" },
+  { key: "evaluate_dev", short: "DEV", label: "Dev 评测", env: "隔离沙箱" },
+  { key: "gate", short: "GATE", label: "数值门禁", env: "AST Gate" },
+  { key: "evaluate_holdout", short: "HOLDOUT", label: "盲测验收", env: "隔离沙箱" },
+  { key: "record_promote", short: "PROMOTE", label: "落盘晋级", env: "Git + DB" },
+] as const;
+
+export type StageState = "done" | "active" | "pending" | "skipped" | "blocked";
+
+export function normalizeStageIndex(stage: string): number {
+  const s = stage.toLowerCase();
+  if (s === "compose") return 2;
+  const idx = PIPELINE_STAGES.findIndex((st) => st.key === s);
+  return idx >= 0 ? idx : 0;
+}
+
+export function deriveRoundStages(
+  record: RoundRecord | null,
+  checkpoint?: CheckpointInfo | null,
+  primaryMetric = "score"
+): StageState[] {
+  // Active in-flight round from SQLite checkpoint
+  if (checkpoint && checkpoint.status !== "done") {
+    const activeIdx = normalizeStageIndex(checkpoint.stage);
+    return PIPELINE_STAGES.map((_, i) => {
+      if (i < activeIdx) return "done";
+      if (i === activeIdx) return "active";
+      return "pending";
+    });
+  }
+
+  if (!record) {
+    return PIPELINE_STAGES.map(() => "pending");
+  }
+
+  const dec = record.gate.decision;
+  const hasDev = record.scores?.dev?.[primaryMetric] != null;
+  const hasHo = record.scores?.holdout?.[primaryMetric] != null;
+
+  if (dec === "seed") {
+    return ["done", "skipped", "skipped", "skipped", "done", "skipped", hasHo ? "done" : "skipped", "done"];
+  }
+  if (dec === "cheat_detected") {
+    return ["done", "done", "blocked", "skipped", "skipped", "skipped", "skipped", "done"];
+  }
+  if (dec === "error") {
+    return hasDev
+      ? ["done", "done", "done", "done", "blocked", "skipped", "skipped", "done"]
+      : ["done", "done", "blocked", "skipped", "skipped", "skipped", "skipped", "done"];
+  }
+  if (dec === "reject") {
+    return ["done", "done", "done", "done", hasDev ? "done" : "skipped", "blocked", "skipped", "done"];
+  }
+  // promote
+  return ["done", "done", "done", "done", "done", "done", hasHo ? "done" : "skipped", "done"];
 }

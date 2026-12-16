@@ -158,6 +158,23 @@ class LedgerStore:
                 (now, round_id),
             )
 
+    def list_checkpoints(self) -> list[dict[str, str | None]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT round_id, stage, status, parent_ref, candidate_sha, updated_at FROM checkpoints ORDER BY updated_at ASC"
+            ).fetchall()
+        return [
+            {
+                "round_id": row["round_id"],
+                "stage": row["stage"],
+                "status": row["status"],
+                "parent_ref": row["parent_ref"],
+                "candidate_sha": row["candidate_sha"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
     def _append_jsonl(self, line: str) -> None:
         with self.jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")

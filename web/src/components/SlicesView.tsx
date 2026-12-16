@@ -14,7 +14,7 @@ function healthColor(score: number): string {
 }
 
 export const SlicesView: React.FC<Props> = ({ slices }) => {
-  const [viewMode, setViewMode] = useState<"heatmap" | "table">("heatmap");
+  const [viewMode, setViewMode] = useState<"honeycomb" | "table">("honeycomb");
   const [sortBy, setSortBy] = useState<"score_asc" | "score_desc" | "failed_desc">("score_asc");
   const [query, setQuery] = useState("");
 
@@ -48,21 +48,21 @@ export const SlicesView: React.FC<Props> = ({ slices }) => {
   }
 
   return (
-    <div>
+    <div className="view-enter">
       <div className="grid4">
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">能力分组总数</div>
           <div className="stat-val mono">{slices.length}</div>
           <div className="stat-foot">覆盖 {stats.totalCases} 条评测样本</div>
         </div>
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">加权平均分</div>
           <div className="stat-val mono" style={{ color: "var(--cyan)" }}>
             {stats.avg.toFixed(4)}
           </div>
           <div className="stat-foot">当前冠军 dev 切片汇总</div>
         </div>
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">失败样例总数</div>
           <div className="stat-val mono" style={{ color: stats.totalFailed > 0 ? "var(--rose)" : "var(--emerald)" }}>
             {stats.totalFailed}
@@ -71,7 +71,7 @@ export const SlicesView: React.FC<Props> = ({ slices }) => {
             通过率 {stats.totalCases > 0 ? (((stats.totalCases - stats.totalFailed) / stats.totalCases) * 100).toFixed(1) : "0.0"}%
           </div>
         </div>
-        <div className="card">
+        <div className="card hud-cut">
           <div className="kicker">首要瓶颈分组</div>
           <div className="stat-val mono" style={{ fontSize: 18, color: "var(--rose)", wordBreak: "break-all" }}>
             {stats.weakest?.group ?? "—"}
@@ -119,10 +119,10 @@ export const SlicesView: React.FC<Props> = ({ slices }) => {
 
           <div className="filter-group">
             <button
-              className={`filter-pill ${viewMode === "heatmap" ? "active" : ""}`}
-              onClick={() => setViewMode("heatmap")}
+              className={`filter-pill ${viewMode === "honeycomb" ? "active" : ""}`}
+              onClick={() => setViewMode("honeycomb")}
             >
-              热力矩阵
+              六边形蜂巢
             </button>
             <button
               className={`filter-pill ${viewMode === "table" ? "active" : ""}`}
@@ -133,31 +133,29 @@ export const SlicesView: React.FC<Props> = ({ slices }) => {
           </div>
         </div>
 
-        {viewMode === "heatmap" ? (
-          <div className="heatmap-grid">
+        {viewMode === "honeycomb" ? (
+          <div className="honeycomb-grid">
             {sorted.map((s) => {
               const color = healthColor(s.score);
-              const pct = Math.min(100, Math.max(0, s.score * 100));
+              const isCritical = s.score < 0.55;
               return (
                 <div
                   key={s.group}
-                  className="slice-tile"
-                  style={{ borderTop: `3px solid ${color}` }}
+                  className={`hex-cell-wrap ${isCritical ? "critical-pulse" : ""}`}
+                  style={{ ["--hex-color" as string]: color }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <code style={{ fontWeight: 600, fontSize: 13 }}>{s.group}</code>
-                    <span className="mono" style={{ fontWeight: 700, fontSize: 15, color }}>
-                      {s.score.toFixed(3)}
-                    </span>
-                  </div>
-                  <div className="bar-wrap">
-                    <div className="bar-fill" style={{ width: `${pct}%`, background: color }} />
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--ink-muted)" }} className="mono">
-                    <span>样本 {s.count}</span>
-                    <span style={{ color: s.failed_cases > 0 ? "var(--rose)" : "var(--emerald)" }}>
-                      失败 {s.failed_cases}
-                    </span>
+                  <div className="hex-cell">
+                    <div className="hex-cell-score mono" style={{ color }}>
+                      {(s.score * 100).toFixed(1)}%
+                    </div>
+                    <code className="hex-cell-name">{s.group}</code>
+                    <div className="hex-cell-meta mono">
+                      <span>{s.count} 题</span>
+                      <span>·</span>
+                      <span style={{ color: s.failed_cases > 0 ? "var(--rose)" : "var(--emerald)" }}>
+                        {s.failed_cases} 败
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
