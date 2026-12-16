@@ -1,260 +1,326 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { MetricHero } from "./components/MetricHero";
+import { OverviewView } from "./components/OverviewView";
+import { RoundDrawer } from "./components/RoundDrawer";
+import { RoundsView } from "./components/RoundsView";
+import { SlicesView } from "./components/SlicesView";
+import { TrendsView } from "./components/TrendsView";
+import {
+  buildDemoRoundDetail,
+  DEMO_OVERVIEW,
+  DEMO_ROUNDS,
+  DEMO_SLICES,
+  DEMO_TRENDS,
+} from "./demoData";
+import {
+  IconActivity,
+  IconGrid,
+  IconLayers,
+  IconMoon,
+  IconRefresh,
+  IconSpark,
+  IconSun,
+  IconTrend,
+} from "./icons";
+import type {
+  OverviewData,
+  RoundDetailPayload,
+  RoundRecord,
+  SliceGroup,
+  TabKey,
+  ThemeMode,
+  TrendsData,
+} from "./types";
 
-type TabKey = "overview" | "rounds" | "trends" | "slices";
-
-interface Directive {
-  kind: string;
-  severity: string;
-  message: string;
-  suggestion: string;
-}
-
-interface OverviewData {
-  adapter: string;
-  primary_metric: string;
-  total_rounds: number;
-  promotes: number;
-  champion_round: string | null;
-  champion_sha: string;
-  total_cost_usd: number;
-  metrics: { dev: number | null; holdout: number | null; sealed: number | null };
-  decision_counts: Record<string, number>;
-  directives: Directive[];
-}
-
-interface RoundRecord {
-  round: string;
-  parent: string;
-  algo: string;
-  diff: { files: number; added: number; removed: number; sha: string };
-  scores: Record<string, Record<string, number>>;
-  gate: { decision: string; reason: string; delta: number | null };
-  cost: { usd: number | null; wall_s: number };
-  eval_image: string;
-}
-
-interface TrendPoint {
-  round: string;
-  decision: string;
-  dev: number | null;
-  holdout: number | null;
-  sealed: number | null;
-  eval_image: string;
-}
-
-interface SliceGroup {
-  group: string;
-  score: number;
-  count: number;
-  failed_cases: number;
-}
-
-const fmt = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(4));
+const TABS: { key: TabKey; label: string; shortcut: string; Icon: React.FC<{ size?: number }> }[] = [
+  { key: "overview", label: "运转总览", shortcut: "1", Icon: IconActivity },
+  { key: "rounds", label: "轮次账本", shortcut: "2", Icon: IconLayers },
+  { key: "trends", label: "演化趋势", shortcut: "3", Icon: IconTrend },
+  { key: "slices", label: "能力切片", shortcut: "4", Icon: IconGrid },
+];
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>("overview");
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("rsi-theme");
+    return saved === "light" ? "light" : "dark";
+  });
+  const [demoMode, setDemoMode] = useState(false);
+  const [sseState, setSseState] = useState<"connecting" | "live" | "offline">("connecting");
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSync, setLastSync] = useState<string>("—");
+
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [rounds, setRounds] = useState<RoundRecord[]>([]);
-  const [selectedRound, setSelectedRound] = useState<{ record: RoundRecord; trace: unknown[] } | null>(null);
-  const [trends, setTrends] = useState<{ noise_band: number; points: TrendPoint[]; image_changes: { round: string; to: string }[] } | null>(null);
+  const [trends, setTrends] = useState<TrendsData | null>(null);
   const [slices, setSlices] = useState<SliceGroup[]>([]);
 
-  const loadAll = async () => {
-    const [ov, rd, tr, sl] = await Promise.all([
-      fetch("/api/overview").then((r) => r.json()),
-      fetch("/api/rounds").then((r) => r.json()),
-      fetch("/api/trends").then((r) => r.json()),
-      fetch("/api/slices").then((r) => r.json()),
-    ]);
-    setOverview(ov);
-    setRounds(rd.records || []);
-    setTrends(tr);
-    setSlices(sl.groups || []);
-  };
+  const [decisionFilter, setDecisionFilter] = useState<string>("");
+  const [drawerDetail, setDrawerDetail] = useState<RoundDetailPayload | null>(null);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("rsi-theme", theme);
+  }, [theme]);
+
+  const loadAll = useCallback(async () => {
+    if (demoMode) {
+      setOverview(DEMO_OVERVIEW);
+      setRounds(DEMO_ROUNDS);
+      setTrends(DEMO_TRENDS);
+      setSlices(DEMO_SLICES);
+      setLastSync(new Date().toLocaleTimeString());
+      return;
+    }
+
+    setRefreshing(true);
+    try {
+      const [ov, rd, tr, sl] = await Promise.all([
+        fetch("/api/overview").then((r) => {
+          if (!r.ok) throw new Error("overview failed");
+          return r.json();
+        }),
+        fetch("/api/rounds").then((r) => r.json()),
+        fetch("/api/trends").then((r) => r.json()),
+        fetch("/api/slices").then((r) => r.json()),
+      ]);
+      setOverview(ov);
+      setRounds(rd.records || []);
+      setTrends(tr);
+      setSlices(sl.groups || []);
+      setLastSync(new Date().toLocaleTimeString());
+    } catch {
+      setSseState("offline");
+    } finally {
+      setRefreshing(false);
+    }
+  }, [demoMode]);
 
   useEffect(() => {
     loadAll();
+    if (demoMode) {
+      setSseState("live");
+      return;
+    }
     const es = new EventSource("/api/stream");
-    es.onmessage = () => loadAll();
+    es.onopen = () => setSseState("live");
+    es.onmessage = () => {
+      setSseState("live");
+      loadAll();
+    };
+    es.onerror = () => setSseState("offline");
     return () => es.close();
+  }, [demoMode, loadAll]);
+
+  // Keyboard shortcuts: 1-4 switch tabs, / search, Esc close drawer
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === "Escape") {
+        setDrawerDetail(null);
+        setDrawerLoading(false);
+        return;
+      }
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "1") setTab("overview");
+      else if (e.key === "2") setTab("rounds");
+      else if (e.key === "3") setTab("trends");
+      else if (e.key === "4") setTab("slices");
+      else if (e.key === "/") {
+        e.preventDefault();
+        setTab("rounds");
+        setTimeout(() => searchInputRef.current?.focus(), 40);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const inspectRound = async (rid: string) => {
-    const res = await fetch(`/api/rounds/${encodeURIComponent(rid)}`).then((r) => r.json());
-    setSelectedRound(res);
+  const inspectRound = useCallback(
+    async (roundId: string) => {
+      if (demoMode) {
+        const rec = DEMO_ROUNDS.find((r) => r.round === roundId);
+        if (rec) setDrawerDetail(buildDemoRoundDetail(rec));
+        return;
+      }
+      setDrawerLoading(true);
+      try {
+        const res = await fetch(`/api/rounds/${encodeURIComponent(roundId)}`).then((r) => r.json());
+        setDrawerDetail(res);
+      } finally {
+        setDrawerLoading(false);
+      }
+    },
+    [demoMode]
+  );
+
+  const handleJumpDecision = (decision: string) => {
+    setDecisionFilter(decision);
+    setTab("rounds");
   };
 
   const primary = overview?.primary_metric ?? "score";
+  const hasNoData = !demoMode && overview && overview.total_rounds === 0 && rounds.length <= 1;
 
   return (
     <div className="shell">
+      {/* Top Telemetry Bar */}
       <header className="topbar">
-        <h1>RSI 看板 · {overview?.adapter ?? "loading..."}</h1>
-        <span style={{ color: "var(--muted)", fontSize: 12 }}>
-          主指标: <code>{primary}</code> · 只读实时视图 (SSE)
-        </span>
+        <div className="brand">
+          <div className="brand-orb" aria-hidden="true">
+            <IconActivity size={18} />
+          </div>
+          <div>
+            <div className="brand-title">
+              <h1>RSI Observatory</h1>
+              <span className="adapter-pill mono">{overview?.adapter ?? "connecting..."}</span>
+            </div>
+            <div className="brand-sub">
+              <span>
+                主指标 <code style={{ color: "var(--ink)" }}>{primary}</code>
+              </span>
+              <span>·</span>
+              <span className="mono">同步 {lastSync}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          {demoMode ? (
+            <span className="status-chip demo mono">
+              <IconSpark size={13} />
+              DEMO TELEMETRY
+            </span>
+          ) : (
+            <span className={`status-chip mono ${sseState === "live" ? "live" : ""}`}>
+              <span className="pulse-dot" />
+              {sseState === "live" ? "LIVE · SSE" : sseState === "connecting" ? "CONNECTING" : "API OFFLINE"}
+            </span>
+          )}
+
+          <button
+            className={`icon-btn ${demoMode ? "active" : ""}`}
+            onClick={() => {
+              setDrawerDetail(null);
+              setDemoMode((v) => !v);
+            }}
+            title="切换演示数据预览"
+          >
+            <IconSpark size={14} />
+            {demoMode ? "退出演示" : "演示模式"}
+          </button>
+
+          <button className="icon-btn" onClick={loadAll} title="手动刷新数据">
+            <IconRefresh size={14} className={refreshing ? "spin" : ""} />
+            刷新
+          </button>
+
+          <button
+            className="icon-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title="切换深色 / 浅色主题"
+          >
+            {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
+            {theme === "dark" ? "浅色" : "深色"}
+          </button>
+        </div>
       </header>
 
-      {/* Three simultaneous metrics banner (spec §8) */}
-      <section className="grid3">
-        <div className="card">
-          <div className="label">晋级分 (dev)</div>
-          <div className="val accent">{fmt(overview?.metrics.dev)}</div>
-        </div>
-        <div className="card">
-          <div className="label">留出验收 (holdout)</div>
-          <div className="val">{fmt(overview?.metrics.holdout)}</div>
-        </div>
-        <div className="card">
-          <div className="label">隐藏测评 (sealed)</div>
-          <div className="val">{fmt(overview?.metrics.sealed)}</div>
-        </div>
-      </section>
+      {/* Hero 3-Metric Telemetry Strip */}
+      <MetricHero overview={overview} />
 
-      <nav className="tabs">
-        {(
-          [
-            ["overview", "第一屏 · 运转"],
-            ["rounds", "第二屏 · 一轮"],
-            ["trends", "第三屏 · 趋势"],
-            ["slices", "第四屏 · 切片"],
-          ] as [TabKey, string][]
-        ).map(([k, label]) => (
-          <button key={k} className={`tab ${tab === k ? "active" : ""}`} onClick={() => setTab(k)}>
-            {label}
+      {/* Navigation Tabs */}
+      <div className="nav-bar">
+        <nav className="tabs" role="tablist">
+          {TABS.map(({ key, label, shortcut, Icon }) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              className={`tab ${tab === key ? "active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              <Icon size={15} />
+              <span>{label}</span>
+              <span className="kbd mono">{shortcut}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div style={{ fontSize: 12, color: "var(--ink-muted)" }} className="mono">
+          快捷键: <span className="kbd">1-4</span> 切屏 · <span className="kbd">/</span> 搜索 ·{" "}
+          <span className="kbd">Esc</span> 关闭抽屉
+        </div>
+      </div>
+
+      {/* Empty State Banner */}
+      {hasNoData && (
+        <div className="empty-box" style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>当前 Adapter 尚未产生演进轮次</div>
+          <div style={{ fontSize: 13, color: "var(--ink-dim)", maxWidth: 520 }}>
+            运行 <code>uv run rsi run --adapter &lt;dir&gt; --rounds 5</code> 后看板会通过 SSE 自动点亮，或先加载一份内置演示数据体验完整交互。
+          </div>
+          <button className="primary-btn" onClick={() => setDemoMode(true)}>
+            <IconSpark size={15} />
+            加载演示遥测数据
           </button>
-        ))}
-      </nav>
-
-      {tab === "overview" && overview && (
-        <div>
-          <div className="grid4">
-            <div className="card"><div className="label">轮次总数</div><div className="val">{overview.total_rounds}</div></div>
-            <div className="card"><div className="label">晋级次数</div><div className="val accent">{overview.promotes}</div></div>
-            <div className="card"><div className="label">当前冠军</div><div className="val">{overview.champion_round ?? "—"}</div></div>
-            <div className="card"><div className="label">累计花费 (USD)</div><div className="val">${overview.total_cost_usd.toFixed(2)}</div></div>
-          </div>
-
-          <div className="card" style={{ marginBottom: 16 }}>
-            <div className="label" style={{ marginBottom: 8 }}>Overseer 外圈指令</div>
-            {overview.directives.length === 0 ? (
-              <div style={{ color: "var(--muted)" }}>无异常告警，循环健康运行。</div>
-            ) : (
-              overview.directives.map((d, i) => (
-                <div key={i} className={`directive ${d.severity}`}>
-                  <strong>[{d.kind}]</strong> {d.message} — 建议: <code>{d.suggestion}</code>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="card">
-            <div className="label" style={{ marginBottom: 8 }}>判定分布</div>
-            <table>
-              <thead><tr><th>判定</th><th>次数</th></tr></thead>
-              <tbody>
-                {Object.entries(overview.decision_counts).map(([k, v]) => (
-                  <tr key={k}><td><code>{k}</code></td><td>{v}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
+      )}
+
+      {/* Offline API Fallback */}
+      {!overview && sseState === "offline" && !demoMode && (
+        <div className="empty-box">
+          <div style={{ fontSize: 15, fontWeight: 600 }}>未连接到本地只读 API（/api/overview）</div>
+          <div style={{ fontSize: 13, color: "var(--ink-dim)" }}>
+            请先运行 <code>uv run rsi serve --adapter examples/toy/log_parse</code>，或点击下方按钮预览演示界面。
+          </div>
+          <button className="primary-btn" onClick={() => setDemoMode(true)}>
+            <IconSpark size={15} />
+            进入演示模式
+          </button>
+        </div>
+      )}
+
+      {/* Main Screen Views */}
+      {tab === "overview" && overview && (
+        <OverviewView
+          overview={overview}
+          rounds={rounds}
+          primaryMetric={primary}
+          onJumpDecision={handleJumpDecision}
+          onInspectRound={inspectRound}
+        />
       )}
 
       {tab === "rounds" && (
-        <div className="card">
-          <table>
-            <thead>
-              <tr><th>轮次</th><th>算法</th><th>改动</th><th>dev</th><th>holdout</th><th>判定</th><th>理由</th></tr>
-            </thead>
-            <tbody>
-              {rounds.map((r) => (
-                <tr key={r.round} className="clickable" onClick={() => inspectRound(r.round)}>
-                  <td><code>{r.round}</code></td>
-                  <td>{r.algo}</td>
-                  <td>{r.diff.files}f (+{r.diff.added}/-{r.diff.removed})</td>
-                  <td>{fmt(r.scores?.dev?.[primary])}</td>
-                  <td>{fmt(r.scores?.holdout?.[primary])}</td>
-                  <td><code>{r.gate.decision}</code></td>
-                  <td>{r.gate.reason}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {selectedRound && (
-            <div style={{ marginTop: 18 }}>
-              <div className="label" style={{ marginBottom: 6 }}>Trace 明细 ({selectedRound.record.round})</div>
-              <pre>{JSON.stringify(selectedRound.trace, null, 2)}</pre>
-            </div>
-          )}
-        </div>
+        <RoundsView
+          rounds={rounds}
+          primaryMetric={primary}
+          championRound={overview?.champion_round ?? null}
+          selectedRoundId={drawerDetail?.record.round ?? null}
+          initialDecisionFilter={decisionFilter}
+          searchInputRef={searchInputRef}
+          onSelectRound={inspectRound}
+          onClearExternalFilter={() => setDecisionFilter("")}
+        />
       )}
 
-      {tab === "trends" && trends && (
-        <div className="card">
-          <div className="label" style={{ marginBottom: 10 }}>
-            分数趋势（含 ±3σ 噪声带 = ±{trends.noise_band.toFixed(4)}）
-          </div>
-          <TrendChart points={trends.points} noiseBand={trends.noise_band} />
-          {trends.image_changes.length > 0 && (
-            <div style={{ marginTop: 12, fontSize: 12, color: "var(--muted)" }}>
-              评测镜像变更点: {trends.image_changes.map((c) => `${c.round} -> ${c.to}`).join(" | ")}
-            </div>
-          )}
-        </div>
-      )}
+      {tab === "trends" && trends && <TrendsView trends={trends} onSelectRound={inspectRound} />}
 
-      {tab === "slices" && (
-        <div className="card">
-          <div className="label" style={{ marginBottom: 10 }}>当前冠军按分组切片得分（定位平台期瓶颈）</div>
-          <table>
-            <thead><tr><th>分组 (group)</th><th>样本数</th><th>失败数</th><th>得分</th><th style={{ width: "35%" }}>分布</th></tr></thead>
-            <tbody>
-              {slices.map((s) => (
-                <tr key={s.group}>
-                  <td><code>{s.group}</code></td>
-                  <td>{s.count}</td>
-                  <td>{s.failed_cases}</td>
-                  <td>{s.score.toFixed(4)}</td>
-                  <td>
-                    <div className="bar-wrap">
-                      <div className="bar-fill" style={{ width: `${Math.min(100, Math.max(0, s.score * 100))}%` }} />
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {tab === "slices" && <SlicesView slices={slices} />}
+
+      {/* Slide-over Round Inspector Drawer */}
+      <RoundDrawer
+        detail={drawerDetail}
+        loading={drawerLoading}
+        onClose={() => {
+          setDrawerDetail(null);
+          setDrawerLoading(false);
+        }}
+      />
     </div>
-  );
-}
-
-function TrendChart({ points, noiseBand }: { points: TrendPoint[]; noiseBand: number }) {
-  const valid = points.filter((p) => p.dev != null);
-  if (valid.length === 0) return <div style={{ color: "var(--muted)" }}>暂无可绘制数据</div>;
-  const W = 820, H = 260, PAD = 32;
-  const xAt = (i: number) => PAD + (valid.length === 1 ? (W - 2 * PAD) / 2 : (i / (valid.length - 1)) * (W - 2 * PAD));
-  const yAt = (v: number) => H - PAD - Math.max(0, Math.min(1, v)) * (H - 2 * PAD);
-
-  const devLine = valid.map((p, i) => `${xAt(i)},${yAt(p.dev!)}`).join(" ");
-  const bandPoly = [
-    ...valid.map((p, i) => `${xAt(i)},${yAt(p.dev! + noiseBand)}`),
-    ...[...valid].reverse().map((p, i) => `${xAt(valid.length - 1 - i)},${yAt(p.dev! - noiseBand)}`),
-  ].join(" ");
-  const hoPoints = valid.map((p, i) => (p.holdout != null ? { x: xAt(i), y: yAt(p.holdout), r: p.round } : null)).filter(Boolean) as { x: number; y: number; r: string }[];
-
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-      <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#dcdcd6" />
-      <line x1={PAD} y1={PAD} x2={PAD} y2={H - PAD} stroke="#dcdcd6" />
-      <polygon points={bandPoly} fill="rgba(47, 93, 80, 0.14)" />
-      <polyline fill="none" stroke="#2f5d50" strokeWidth="2" points={devLine} />
-      {hoPoints.map((pt, idx) => (
-        <circle key={idx} cx={pt.x} cy={pt.y} r="4" fill="#c79a52" />
-      ))}
-    </svg>
   );
 }
