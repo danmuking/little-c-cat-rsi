@@ -3,10 +3,10 @@ import { IconCopy, IconCrown, IconShield } from "../icons";
 import type { OverviewData, RoundRecord } from "../types";
 
 const DECISION_COLORS: Record<string, string> = {
-  promote: "var(--emerald)",
+  promote: "var(--signal-active)",
   reject: "var(--ink-muted)",
-  cheat_detected: "var(--rose)",
-  error: "var(--amber)",
+  cheat_detected: "var(--signal-fault)",
+  error: "var(--signal-holdout)",
 };
 
 interface Props {
@@ -46,57 +46,54 @@ export const OverviewView: React.FC<Props> = ({
   const totalDecisions = decisionEntries.reduce((acc, [, v]) => acc + v, 0);
   const recentRounds = [...rounds].reverse().slice(0, 6);
 
-  // Donut Ring Geometry
-  const R = 52;
+  const R = 56;
   const CIRC = 2 * Math.PI * R;
   let accFraction = 0;
-  const donutSegments = decisionEntries.map(([k, v]) => {
+  const ringSegments = decisionEntries.map(([k, v]) => {
     const frac = totalDecisions > 0 ? v / totalDecisions : 0;
     const len = Math.max(0, frac * CIRC - 3);
     const offset = -accFraction * CIRC;
     accFraction += frac;
-    return { key: k, count: v, frac, len, offset, color: DECISION_COLORS[k] ?? "var(--cyan)" };
+    return { key: k, count: v, frac, len, offset, color: DECISION_COLORS[k] ?? "var(--signal-sealed)" };
   });
 
-  const activeSeg = donutSegments.find((s) => s.key === hoveredDecision);
+  const activeSeg = ringSegments.find((s) => s.key === hoveredDecision);
 
   return (
-    <div className="view-enter">
-      {/* KPI Telemetry Strip */}
-      <div className="grid4">
-        <div className="card hud-cut">
-          <div className="kicker">演进总轮次</div>
-          <div className="stat-val mono">{overview.total_rounds}</div>
-          <div className="stat-foot">
+    <div>
+      {/* Unified Hairline-Divided Telemetry Strip */}
+      <div className="telemetry-strip">
+        <div className="telemetry-cell">
+          <span className="cell-label">演进总轮次</span>
+          <span className="cell-value mono">{overview.total_rounds}</span>
+          <div className="cell-sub">
             <span>晋级率</span>
-            <span className="badge promote mono">{promoteRate}%</span>
+            <span className="pill promote mono">{promoteRate}%</span>
           </div>
         </div>
 
-        <div className="card hud-cut">
-          <div className="kicker">晋级成功次数</div>
-          <div className="stat-val mono" style={{ color: "var(--emerald)" }}>
+        <div className="telemetry-cell">
+          <span className="cell-label">晋级成功次数</span>
+          <span className="cell-value mono" style={{ color: "var(--signal-active)" }}>
             {overview.promotes}
-          </div>
-          <div className="stat-foot">
-            <span>拦截 / 淘汰</span>
-            <span className="mono">{Math.max(0, overview.total_rounds - overview.promotes)} 轮</span>
+          </span>
+          <div className="cell-sub">
+            <span>淘汰与拦截 {Math.max(0, overview.total_rounds - overview.promotes)} 轮</span>
           </div>
         </div>
 
-        <div className="card hud-cut">
-          <div className="kicker">当前冠军版本</div>
-          <div className="stat-val mono" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="telemetry-cell">
+          <span className="cell-label">当前冠军版本</span>
+          <span className="cell-value mono" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <IconCrown size={18} />
             <span>{overview.champion_round ?? "—"}</span>
-          </div>
-          <div className="stat-foot">
+          </span>
+          <div className="cell-sub">
             {overview.champion_sha ? (
               <button
-                className="icon-btn mono"
+                className="ctrl-btn mono"
                 style={{ padding: "2px 8px", fontSize: 11.5 }}
                 onClick={() => copyText("sha", overview.champion_sha)}
-                title="复制 Git SHA"
               >
                 <IconCopy size={12} />
                 {copiedKey === "sha" ? "已复制" : overview.champion_sha}
@@ -107,53 +104,52 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="card hud-cut">
-          <div className="kicker">累计推理开销</div>
-          <div className="stat-val mono">${overview.total_cost_usd.toFixed(3)}</div>
-          <div className="stat-foot mono">
-            <span>均值 ${avgCost.toFixed(3)}/轮</span>
-            {costPerPromote != null && <span>· ${costPerPromote.toFixed(3)}/晋级</span>}
+        <div className="telemetry-cell">
+          <span className="cell-label">累计推理开销</span>
+          <span className="cell-value mono">${overview.total_cost_usd.toFixed(3)}</span>
+          <div className="cell-sub mono">
+            <span>每轮 ${avgCost.toFixed(3)}</span>
+            {costPerPromote != null && <span>每次晋级 ${costPerPromote.toFixed(3)}</span>}
           </div>
         </div>
       </div>
 
-      {/* Overseer + Circular Decision Donut */}
-      <div className="grid2">
-        <div className="card">
-          <div className="card-header">
-            <div className="card-title">
+      {/* Asymmetric 1.35 : 1 Split */}
+      <div className="asymmetric-grid">
+        <section className="panel">
+          <div className="panel-head">
+            <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <IconShield size={16} />
-              <span>Overseer 外环监控指令</span>
-            </div>
-            <span className={`badge ${overview.directives.length === 0 ? "promote" : "warning"}`}>
+              <span>Overseer 外环诊断</span>
+            </h2>
+            <span className={`pill ${overview.directives.length === 0 ? "promote" : "warning"}`}>
               {overview.directives.length === 0
-                ? "ALL CLEAR"
-                : `${overview.directives.length} 条告警`}
+                ? "运行正常"
+                : `${overview.directives.length} 条建议`}
             </span>
           </div>
 
           {overview.directives.length === 0 ? (
-            <div className="directive-healthy">
-              <span className="pulse-dot" />
-              <span>无停滞、无过拟合连发、无作弊告警，演进闭环健康运行。</span>
+            <div className="directive-ok">
+              <span>未检测到平台期停滞、连续过拟合或作弊行为，演进闭环保持健康。</span>
             </div>
           ) : (
-            <div className="directive-list">
+            <div className="directive-stack">
               {overview.directives.map((d, idx) => (
-                <div key={idx} className={`directive-item ${d.severity}`}>
+                <div key={idx} className={`directive-row ${d.severity}`}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span className={`badge ${d.severity} mono`}>{d.kind}</span>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", textTransform: "uppercase" }}>
+                    <span className={`pill ${d.severity} mono`}>{d.kind}</span>
+                    <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
                       {d.severity}
                     </span>
                   </div>
-                  <div style={{ fontSize: 13 }}>{d.message}</div>
+                  <div style={{ fontSize: 13.5, maxWidth: "74ch" }}>{d.message}</div>
                   {d.suggestion && (
-                    <div className="suggestion-box">
+                    <div className="cmd-chip">
                       <code style={{ fontSize: 11.5 }}>{d.suggestion}</code>
                       <button
-                        className="icon-btn"
-                        style={{ padding: "2px 6px", fontSize: 11 }}
+                        className="ctrl-btn"
+                        style={{ padding: "2px 7px", fontSize: 11 }}
                         onClick={() => copyText(`dir-${idx}`, d.suggestion)}
                       >
                         <IconCopy size={11} />
@@ -165,94 +161,94 @@ export const OverviewView: React.FC<Props> = ({
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        <div className="card">
-          <div className="card-header">
-            <div className="card-title">门禁判定环形分布</div>
-            <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>悬停或点击扇区直达对应轮次</span>
+        <section className="panel">
+          <div className="panel-head">
+            <h2 className="panel-title">门禁判定分布</h2>
+            <span className="panel-note">点击分类筛选对应轮次</span>
           </div>
 
           {totalDecisions === 0 ? (
-            <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>暂无演进判定记录</div>
+            <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>尚无判定记录</div>
           ) : (
-            <div className="donut-layout">
-              <svg viewBox="0 0 144 144" className="donut-svg" role="img" aria-label="判定环形图">
-                <circle cx="72" cy="72" r="64" fill="none" stroke="var(--border)" strokeWidth="1" strokeDasharray="3 5" className="orbit-spin-cw" />
-                <circle cx="72" cy="72" r={R} fill="none" stroke="var(--border)" strokeWidth="12" opacity="0.25" />
-                {donutSegments.map((seg) => {
+            <div className="ring-layout">
+              <svg viewBox="0 0 152 152" className="ring-svg" role="img" aria-label="门禁判定环形图">
+                <circle cx="76" cy="76" r={R} fill="none" stroke="var(--rule)" strokeWidth="12" />
+                {ringSegments.map((seg) => {
                   const isHov = hoveredDecision === seg.key;
                   return (
                     <circle
                       key={seg.key}
-                      cx="72"
-                      cy="72"
+                      cx="76"
+                      cy="76"
                       r={R}
                       fill="none"
                       stroke={seg.color}
                       strokeWidth={isHov ? 15 : 12}
                       strokeDasharray={`${seg.len} ${CIRC}`}
                       strokeDashoffset={seg.offset}
-                      transform="rotate(-90 72 72)"
+                      transform="rotate(-90 76 76)"
                       style={{ cursor: "pointer", transition: "stroke-width 150ms ease, opacity 150ms ease" }}
-                      opacity={hoveredDecision && !isHov ? 0.35 : 1}
+                      opacity={hoveredDecision && !isHov ? 0.32 : 1}
                       onMouseEnter={() => setHoveredDecision(seg.key)}
                       onMouseLeave={() => setHoveredDecision(null)}
                       onClick={() => onJumpDecision(seg.key)}
                     />
                   );
                 })}
-                <text x="72" y="68" textAnchor="middle" fill="var(--ink)" fontSize="22" fontWeight="700" className="mono">
+                <text x="76" y="72" textAnchor="middle" fill="var(--ink-primary)" fontSize="22" fontWeight="700" className="mono">
                   {activeSeg ? activeSeg.count : totalDecisions}
                 </text>
-                <text x="72" y="86" textAnchor="middle" fill="var(--ink-muted)" fontSize="10.5" className="mono">
-                  {activeSeg ? `${Math.round(activeSeg.frac * 100)}%` : "TOTAL"}
+                <text x="76" y="90" textAnchor="middle" fill="var(--ink-muted)" fontSize="11.5">
+                  {activeSeg ? `${Math.round(activeSeg.frac * 100)}%` : "总判定"}
                 </text>
               </svg>
 
-              <div className="decision-pills" style={{ flex: 1 }}>
-                {donutSegments.map((seg) => (
+              <div className="ring-legend">
+                {ringSegments.map((seg) => (
                   <button
                     key={seg.key}
-                    className={`decision-chip ${hoveredDecision === seg.key ? "active" : ""}`}
+                    className={`ring-legend-btn ${hoveredDecision === seg.key ? "is-hovered" : ""}`}
                     onMouseEnter={() => setHoveredDecision(seg.key)}
                     onMouseLeave={() => setHoveredDecision(null)}
                     onClick={() => onJumpDecision(seg.key)}
                   >
-                    <span className="diamond-dot" style={{ background: seg.color }} />
-                    <span className="mono" style={{ fontWeight: 600 }}>{seg.key}</span>
-                    <strong className="mono">{seg.count}</strong>
-                    <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 11.5 }}>
-                      {Math.round(seg.frac * 100)}%
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <span className="dial-swatch" style={{ background: seg.color }} />
+                      <span className="mono">{seg.key}</span>
+                    </span>
+                    <span className="mono" style={{ color: "var(--ink-secondary)" }}>
+                      <strong>{seg.count}</strong> ({Math.round(seg.frac * 100)}%)
                     </span>
                   </button>
                 ))}
               </div>
             </div>
           )}
-        </div>
+        </section>
       </div>
 
-      {/* Recent Activity */}
-      <div className="card">
-        <div className="card-header">
-          <div className="card-title">最近轮次脉动</div>
-          <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>点击任意行打开 Trace 诊断抽屉</span>
+      {/* Recent Rounds Stream */}
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">最近轮次记录</h2>
+          <span className="panel-note">点击任意一行打开完整轨迹</span>
         </div>
         {recentRounds.length === 0 ? (
-          <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>尚无轮次记录</div>
+          <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>尚无演进轮次</div>
         ) : (
-          <div className="table-wrap">
+          <div className="table-frame">
             <table>
               <thead>
                 <tr>
                   <th>轮次</th>
                   <th>算法</th>
-                  <th>DEV ({primaryMetric})</th>
-                  <th>HOLDOUT</th>
+                  <th className="num">dev ({primaryMetric})</th>
+                  <th className="num">holdout</th>
                   <th>判定</th>
-                  <th>耗时 / 成本</th>
-                  <th>理由</th>
+                  <th className="num">耗时 / 开销</th>
+                  <th>判定理由</th>
                 </tr>
               </thead>
               <tbody>
@@ -260,27 +256,27 @@ export const OverviewView: React.FC<Props> = ({
                   const dev = r.scores?.dev?.[primaryMetric];
                   const ho = r.scores?.holdout?.[primaryMetric];
                   return (
-                    <tr key={r.round} className="clickable" onClick={() => onInspectRound(r.round)}>
+                    <tr key={r.round} className="row-clickable" onClick={() => onInspectRound(r.round)}>
                       <td className="mono">
                         <strong>{r.round}</strong>
                         {r.round === overview.champion_round && (
-                          <span style={{ marginLeft: 6, color: "var(--emerald)" }} title="当前冠军">
+                          <span style={{ marginLeft: 6, color: "var(--signal-active)" }} title="当前冠军">
                             <IconCrown size={13} />
                           </span>
                         )}
                       </td>
                       <td>
-                        <span className="badge algo mono">{r.algo}</span>
+                        <span className="pill algo mono">{r.algo}</span>
                       </td>
-                      <td className="mono">{dev == null ? "—" : dev.toFixed(4)}</td>
-                      <td className="mono">{ho == null ? "—" : ho.toFixed(4)}</td>
+                      <td className="num mono">{dev == null ? "—" : dev.toFixed(4)}</td>
+                      <td className="num mono">{ho == null ? "—" : ho.toFixed(4)}</td>
                       <td>
-                        <span className={`badge ${r.gate.decision} mono`}>{r.gate.decision}</span>
+                        <span className={`pill ${r.gate.decision} mono`}>{r.gate.decision}</span>
                       </td>
-                      <td className="mono" style={{ color: "var(--ink-dim)" }}>
-                        {r.cost.wall_s.toFixed(1)}s · {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`}
+                      <td className="num mono" style={{ color: "var(--ink-secondary)" }}>
+                        {r.cost.wall_s.toFixed(1)}s / {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`}
                       </td>
-                      <td className="reason-cell">{r.gate.reason}</td>
+                      <td className="reason-col">{r.gate.reason}</td>
                     </tr>
                   );
                 })}
@@ -288,7 +284,7 @@ export const OverviewView: React.FC<Props> = ({
             </table>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };

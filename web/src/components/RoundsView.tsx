@@ -103,9 +103,8 @@ export const RoundsView: React.FC<Props> = ({
   }, [rounds, query, decisionFilter, algoFilter, sortKey, sortAsc, primaryMetric]);
 
   const toggleSort = (k: SortKey) => {
-    if (sortKey === k) {
-      setSortAsc(!sortAsc);
-    } else {
+    if (sortKey === k) setSortAsc(!sortAsc);
+    else {
       setSortKey(k);
       setSortAsc(false);
     }
@@ -114,24 +113,24 @@ export const RoundsView: React.FC<Props> = ({
   const sortArrow = (k: SortKey) => (sortKey === k ? (sortAsc ? " ↑" : " ↓") : "");
 
   return (
-    <div className="card view-enter">
+    <section className="panel">
       <div className="toolbar">
-        <div className="search-wrap">
+        <div className="search-box">
           <IconSearch size={15} />
           <input
             ref={searchInputRef}
             className="search-input"
-            placeholder="搜索轮次、SHA、算法、理由... (按 / 聚焦)"
+            placeholder="搜索轮次、SHA、算法或判定理由（按 / 聚焦）"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
 
-        <div className="filter-group">
+        <div className="filter-row">
           {decisions.map((d) => (
             <button
               key={d}
-              className={`filter-pill mono ${decisionFilter === d ? "active" : ""}`}
+              className={`filter-chip mono ${decisionFilter === d ? "is-active" : ""}`}
               onClick={() => {
                 setDecisionFilter(d);
                 onClearExternalFilter();
@@ -143,11 +142,11 @@ export const RoundsView: React.FC<Props> = ({
         </div>
 
         {algos.length > 2 && (
-          <div className="filter-group">
+          <div className="filter-row">
             {algos.map((a) => (
               <button
                 key={a}
-                className={`filter-pill mono ${algoFilter === a ? "active" : ""}`}
+                className={`filter-chip mono ${algoFilter === a ? "is-active" : ""}`}
                 onClick={() => setAlgoFilter(a)}
               >
                 {a === "all" ? "全部算法" : a}
@@ -157,41 +156,41 @@ export const RoundsView: React.FC<Props> = ({
         )}
       </div>
 
-      <div style={{ fontSize: 12, color: "var(--ink-muted)", marginBottom: 10 }}>
-        共显示 <strong className="mono">{filtered.length}</strong> / {rounds.length} 轮 · 每行右侧 8 颗菱形节点实时映射 8 阶段执行状态（悬停看阶段名，点击行打开 Trace）
+      <div className="panel-note" style={{ marginBottom: 10 }}>
+        显示 <strong className="mono">{filtered.length}</strong> / {rounds.length} 轮，每行圆点串对应 8 个执行阶段，点击行查看详细轨迹
       </div>
 
-      <div className="table-wrap">
+      <div className="table-frame">
         <table>
           <thead>
             <tr>
               <th className="sortable" onClick={() => toggleSort("round")}>
                 轮次{sortArrow("round")}
               </th>
-              <th>8 阶段执行进度</th>
+              <th>8 阶段进度</th>
               <th>算法</th>
-              <th>代码改动</th>
-              <th className="sortable" onClick={() => toggleSort("dev")}>
+              <th>改动</th>
+              <th className="num sortable" onClick={() => toggleSort("dev")}>
                 dev{sortArrow("dev")}
               </th>
-              <th className="sortable" onClick={() => toggleSort("delta")}>
-                Δ delta{sortArrow("delta")}
+              <th className="num sortable" onClick={() => toggleSort("delta")}>
+                变化量{sortArrow("delta")}
               </th>
-              <th className="sortable" onClick={() => toggleSort("holdout")}>
+              <th className="num sortable" onClick={() => toggleSort("holdout")}>
                 holdout{sortArrow("holdout")}
               </th>
-              <th className="sortable" onClick={() => toggleSort("cost")}>
-                成本 / 耗时{sortArrow("cost")}
+              <th className="num sortable" onClick={() => toggleSort("cost")}>
+                开销 / 耗时{sortArrow("cost")}
               </th>
               <th>判定</th>
-              <th>理由</th>
+              <th>判定理由</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={10} style={{ textAlign: "center", padding: 28, color: "var(--ink-muted)" }}>
-                  没有匹配的轮次记录
+                  没有符合当前筛选条件的轮次
                 </td>
               </tr>
             ) : (
@@ -204,59 +203,59 @@ export const RoundsView: React.FC<Props> = ({
                 return (
                   <tr
                     key={r.round}
-                    className={`clickable ${isSelected ? "selected-row" : ""}`}
+                    className={`row-clickable ${isSelected ? "row-selected" : ""}`}
                     onClick={() => onSelectRound(r.round)}
                   >
                     <td className="mono">
                       <div>
                         <strong>{r.round}</strong>
                         {isChamp && (
-                          <span style={{ marginLeft: 6, color: "var(--emerald)" }} title="当前冠军">
+                          <span style={{ marginLeft: 6, color: "var(--signal-active)" }} title="当前冠军">
                             <IconCrown size={13} />
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>← {r.parent}</div>
+                      <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>父代 {r.parent}</div>
                     </td>
                     <td>
-                      <div className="mini-stage-chain" aria-label="8 阶段进度">
+                      <div className="bead-track" aria-label="8 阶段执行进度">
                         {stages.map((st, idx) => (
                           <span
                             key={PIPELINE_STAGES[idx].key}
-                            className={`mini-diamond st-${st}`}
-                            title={`${idx + 1}. ${PIPELINE_STAGES[idx].label} (${PIPELINE_STAGES[idx].short}): ${st}`}
+                            className={`bead st-${st}`}
+                            title={`第 ${idx + 1} 步 ${PIPELINE_STAGES[idx].label}: ${st}`}
                           />
                         ))}
                       </div>
                     </td>
                     <td>
-                      <span className="badge algo mono">{r.algo}</span>
+                      <span className="pill algo mono">{r.algo}</span>
                     </td>
                     <td className="mono" style={{ fontSize: 12 }}>
-                      <span>{r.diff.files}f </span>
-                      <span className="diff-add">+{r.diff.added}</span>
-                      <span>/</span>
-                      <span className="diff-del">-{r.diff.removed}</span>
+                      <span>{r.diff.files} 文件 </span>
+                      <span className="diff-plus">+{r.diff.added}</span>
+                      <span> / </span>
+                      <span className="diff-minus">-{r.diff.removed}</span>
                     </td>
-                    <td className="mono">{fmt(dev)}</td>
-                    <td className="mono">
+                    <td className="num mono">{fmt(dev)}</td>
+                    <td className="num mono">
                       {r.gate.delta == null ? (
                         <span style={{ color: "var(--ink-muted)" }}>—</span>
                       ) : (
-                        <span style={{ color: r.gate.delta >= 0 ? "var(--emerald)" : "var(--rose)" }}>
+                        <span style={{ color: r.gate.delta >= 0 ? "var(--signal-active)" : "var(--signal-fault)" }}>
                           {r.gate.delta >= 0 ? "+" : ""}
                           {r.gate.delta.toFixed(4)}
                         </span>
                       )}
                     </td>
-                    <td className="mono">{fmt(ho)}</td>
-                    <td className="mono" style={{ color: "var(--ink-dim)", fontSize: 12 }}>
-                      {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`} · {r.cost.wall_s.toFixed(1)}s
+                    <td className="num mono">{fmt(ho)}</td>
+                    <td className="num mono" style={{ color: "var(--ink-secondary)", fontSize: 12 }}>
+                      {r.cost.usd == null ? "—" : `$${r.cost.usd.toFixed(3)}`} / {r.cost.wall_s.toFixed(1)}s
                     </td>
                     <td>
-                      <span className={`badge ${r.gate.decision} mono`}>{r.gate.decision}</span>
+                      <span className={`pill ${r.gate.decision} mono`}>{r.gate.decision}</span>
                     </td>
-                    <td className="reason-cell">{r.gate.reason}</td>
+                    <td className="reason-col">{r.gate.reason}</td>
                   </tr>
                 );
               })
@@ -264,6 +263,6 @@ export const RoundsView: React.FC<Props> = ({
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   );
 };

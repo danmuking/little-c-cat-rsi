@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { LiveReactor } from "./components/LiveReactor";
-import { MetricHero } from "./components/MetricHero";
+import { EvolutionChronometer } from "./components/EvolutionChronometer";
 import { OverviewView } from "./components/OverviewView";
 import { RoundDrawer } from "./components/RoundDrawer";
 import { RoundsView } from "./components/RoundsView";
@@ -73,7 +72,6 @@ export default function App() {
     localStorage.setItem("rsi-theme", theme);
   }, [theme]);
 
-  // Smooth stage ticker in Demo Mode so user can watch live stage transitions
   useEffect(() => {
     if (!demoMode || !simRunning) return;
     const timer = window.setInterval(() => {
@@ -133,7 +131,6 @@ export default function App() {
     return () => es.close();
   }, [demoMode, loadAll]);
 
-  // Keyboard shortcuts: 1-4 switch tabs, / search, Esc close drawer
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -197,180 +194,164 @@ export default function App() {
   const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
 
   return (
-    <div className="app-bg">
-      {/* Ambient Drifting Energy Orbs */}
-      <div className="ambient-orb orb-1" aria-hidden="true" />
-      <div className="ambient-orb orb-2" aria-hidden="true" />
-      <div className="scanline-overlay" aria-hidden="true" />
-
-      <div className="shell">
-        {/* Top Telemetry Bar */}
-        <header className="topbar hud-cut">
-          <div className="brand">
-            <div className="brand-hex" aria-hidden="true">
-              <IconActivity size={18} />
+    <div className="bench-shell">
+      {/* Top Instrument Rail */}
+      <header className="rail">
+        <div className="rail-brand">
+          <div className="brand-mark" aria-hidden="true" />
+          <div>
+            <div className="rail-title-group">
+              <h1 className="rail-title">little-c-cat-rsi 演进观测台</h1>
+              <span className="adapter-tag mono">{overview?.adapter ?? "连接中"}</span>
             </div>
-            <div>
-              <div className="brand-title">
-                <h1>RSI Observatory</h1>
-                <span className="adapter-pill mono">{overview?.adapter ?? "connecting..."}</span>
-              </div>
-              <div className="brand-sub">
-                <span>
-                  主指标 <code style={{ color: "var(--ink)" }}>{primary}</code>
-                </span>
-                <span>·</span>
-                <span className="mono">同步 {lastSync}</span>
-              </div>
+            <div className="rail-meta">
+              <span>主指标 <code style={{ color: "var(--ink-primary)" }}>{primary}</code></span>
+              <span className="mono">最近同步 {lastSync}</span>
             </div>
-          </div>
-
-          <div className="topbar-actions">
-            {demoMode ? (
-              <span className="status-chip demo mono">
-                <IconSpark size={13} />
-                DEMO TELEMETRY
-              </span>
-            ) : (
-              <span className={`status-chip mono ${sseState === "live" ? "live" : ""}`}>
-                <span className="pulse-dot" />
-                {sseState === "live" ? "LIVE · SSE" : sseState === "connecting" ? "CONNECTING" : "API OFFLINE"}
-              </span>
-            )}
-
-            <button
-              className={`icon-btn ${demoMode ? "active" : ""}`}
-              onClick={() => {
-                setDrawerDetail(null);
-                setDemoMode((v) => !v);
-              }}
-              title="切换演示数据预览"
-            >
-              <IconSpark size={14} />
-              {demoMode ? "退出演示" : "演示模式"}
-            </button>
-
-            <button className="icon-btn" onClick={loadAll} title="手动刷新数据">
-              <IconRefresh size={14} className={refreshing ? "spin" : ""} />
-              刷新
-            </button>
-
-            <button
-              className="icon-btn"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              title="切换深色 / 浅色主题"
-            >
-              {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
-              {theme === "dark" ? "浅色" : "深色"}
-            </button>
-          </div>
-        </header>
-
-        {/* Live Orbital Round Execution Reactor */}
-        <LiveReactor
-          activeRound={activeRound}
-          latestRound={latestRound}
-          primaryMetric={primary}
-          demoMode={demoMode}
-          simRunning={simRunning}
-          onToggleSim={() => setSimRunning((v) => !v)}
-          onInspectRound={inspectRound}
-        />
-
-        {/* Hero 3-Metric Orbital Dial Strip */}
-        <MetricHero overview={overview} />
-
-        {/* Navigation Tabs */}
-        <div className="nav-bar">
-          <nav className="tabs" role="tablist">
-            {TABS.map(({ key, label, shortcut, Icon }) => (
-              <button
-                key={key}
-                role="tab"
-                aria-selected={tab === key}
-                className={`tab ${tab === key ? "active" : ""}`}
-                onClick={() => setTab(key)}
-              >
-                <Icon size={15} />
-                <span>{label}</span>
-                <span className="kbd mono">{shortcut}</span>
-              </button>
-            ))}
-          </nav>
-
-          <div style={{ fontSize: 12, color: "var(--ink-muted)" }} className="mono">
-            快捷键: <span className="kbd">1-4</span> 切屏 · <span className="kbd">/</span> 搜索 ·{" "}
-            <span className="kbd">Esc</span> 关闭抽屉
           </div>
         </div>
 
-        {/* Empty State Banner */}
-        {hasNoData && (
-          <div className="empty-box" style={{ marginBottom: 16 }}>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>当前 Adapter 尚未产生演进轮次</div>
-            <div style={{ fontSize: 13, color: "var(--ink-dim)", maxWidth: 520 }}>
-              运行 <code>uv run rsi run --adapter &lt;dir&gt; --rounds 5</code> 后看板会通过 SSE 实时点亮 8 阶段推进器，或先加载演示数据体验完整特效。
-            </div>
-            <button className="primary-btn" onClick={() => setDemoMode(true)}>
-              <IconSpark size={15} />
-              加载演示遥测数据
+        <div className="rail-controls">
+          {demoMode ? (
+            <span className="live-indicator is-demo">
+              <IconSpark size={13} />
+              演示数据
+            </span>
+          ) : (
+            <span className={`live-indicator ${sseState === "live" ? "is-live" : ""}`}>
+              <span className="live-dot" />
+              {sseState === "live" ? "实时同步中" : sseState === "connecting" ? "正在连接" : "接口离线"}
+            </span>
+          )}
+
+          <button
+            className={`ctrl-btn ${demoMode ? "is-active" : ""}`}
+            onClick={() => {
+              setDrawerDetail(null);
+              setDemoMode((v) => !v);
+            }}
+          >
+            <IconSpark size={14} />
+            {demoMode ? "退出演示" : "加载演示数据"}
+          </button>
+
+          <button className="ctrl-btn" onClick={loadAll}>
+            <IconRefresh size={14} className={refreshing ? "spin" : ""} />
+            刷新
+          </button>
+
+          <button
+            className="ctrl-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          >
+            {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
+            {theme === "dark" ? "浅色蓝图" : "深色仪器"}
+          </button>
+        </div>
+      </header>
+
+      {/* Centerpiece: Concentric Triple-Arc Chronometer + Live 8-Stage Phase Track */}
+      <EvolutionChronometer
+        overview={overview}
+        activeRound={activeRound}
+        latestRound={latestRound}
+        primaryMetric={primary}
+        demoMode={demoMode}
+        simRunning={simRunning}
+        onToggleSim={() => setSimRunning((v) => !v)}
+        onStepSim={() => setSimStageIdx((prev) => (prev + 1) % PIPELINE_STAGES.length)}
+        onInspectRound={inspectRound}
+      />
+
+      {/* Index Navigation Strip */}
+      <div className="nav-strip">
+        <nav className="nav-tabs" role="tablist">
+          {TABS.map(({ key, label, shortcut, Icon }) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              className={`nav-tab ${tab === key ? "is-active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              <Icon size={15} />
+              <span>{label}</span>
+              <span className="keycap mono">{shortcut}</span>
             </button>
-          </div>
-        )}
+          ))}
+        </nav>
 
-        {/* Offline API Fallback */}
-        {!overview && sseState === "offline" && !demoMode && (
-          <div className="empty-box">
-            <div style={{ fontSize: 15, fontWeight: 600 }}>未连接到本地只读 API（/api/overview）</div>
-            <div style={{ fontSize: 13, color: "var(--ink-dim)" }}>
-              请先运行 <code>uv run rsi serve --adapter examples/toy/log_parse</code>，或点击下方按钮预览演示界面。
-            </div>
-            <button className="primary-btn" onClick={() => setDemoMode(true)}>
-              <IconSpark size={15} />
-              进入演示模式
-            </button>
-          </div>
-        )}
-
-        {/* Main Screen Views */}
-        {tab === "overview" && overview && (
-          <OverviewView
-            overview={overview}
-            rounds={rounds}
-            primaryMetric={primary}
-            onJumpDecision={handleJumpDecision}
-            onInspectRound={inspectRound}
-          />
-        )}
-
-        {tab === "rounds" && (
-          <RoundsView
-            rounds={rounds}
-            checkpoints={checkpoints}
-            primaryMetric={primary}
-            championRound={overview?.champion_round ?? null}
-            selectedRoundId={drawerDetail?.record.round ?? null}
-            initialDecisionFilter={decisionFilter}
-            searchInputRef={searchInputRef}
-            onSelectRound={inspectRound}
-            onClearExternalFilter={() => setDecisionFilter("")}
-          />
-        )}
-
-        {tab === "trends" && trends && <TrendsView trends={trends} onSelectRound={inspectRound} />}
-
-        {tab === "slices" && <SlicesView slices={slices} />}
-
-        {/* Slide-over Round Inspector Drawer */}
-        <RoundDrawer
-          detail={drawerDetail}
-          loading={drawerLoading}
-          onClose={() => {
-            setDrawerDetail(null);
-            setDrawerLoading(false);
-          }}
-        />
+        <div className="shortcut-hint">
+          快捷键 <span className="keycap mono">1-4</span> 切换视图，
+          <span className="keycap mono">/</span> 搜索轮次，
+          <span className="keycap mono">Esc</span> 关闭抽屉
+        </div>
       </div>
+
+      {/* Actionable Empty / Offline States */}
+      {hasNoData && (
+        <div className="empty-well">
+          <strong style={{ fontSize: 15 }}>当前 Adapter 尚未产生演进轮次</strong>
+          <div style={{ fontSize: 13, color: "var(--ink-secondary)", maxWidth: "72ch" }}>
+            在终端执行 <code>uv run rsi run --adapter &lt;dir&gt; --rounds 5</code> 启动演进，顶部 8 阶段轨道会通过 SSE 自动同步进度；或者加载演示数据预览完整仪表盘。
+          </div>
+          <button className="action-primary" onClick={() => setDemoMode(true)}>
+            <IconSpark size={14} />
+            加载演示数据
+          </button>
+        </div>
+      )}
+
+      {!overview && sseState === "offline" && !demoMode && (
+        <div className="empty-well">
+          <strong style={{ fontSize: 15 }}>无法连接本地只读服务</strong>
+          <div style={{ fontSize: 13, color: "var(--ink-secondary)", maxWidth: "72ch" }}>
+            请先运行 <code>uv run rsi serve --adapter examples/toy/log_parse</code> 启动后端接口，或先载入演示数据浏览界面。
+          </div>
+          <button className="action-primary" onClick={() => setDemoMode(true)}>
+            <IconSpark size={14} />
+            加载演示数据
+          </button>
+        </div>
+      )}
+
+      {/* Workspace Views */}
+      {tab === "overview" && overview && (
+        <OverviewView
+          overview={overview}
+          rounds={rounds}
+          primaryMetric={primary}
+          onJumpDecision={handleJumpDecision}
+          onInspectRound={inspectRound}
+        />
+      )}
+
+      {tab === "rounds" && (
+        <RoundsView
+          rounds={rounds}
+          checkpoints={checkpoints}
+          primaryMetric={primary}
+          championRound={overview?.champion_round ?? null}
+          selectedRoundId={drawerDetail?.record.round ?? null}
+          initialDecisionFilter={decisionFilter}
+          searchInputRef={searchInputRef}
+          onSelectRound={inspectRound}
+          onClearExternalFilter={() => setDecisionFilter("")}
+        />
+      )}
+
+      {tab === "trends" && trends && <TrendsView trends={trends} onSelectRound={inspectRound} />}
+
+      {tab === "slices" && <SlicesView slices={slices} />}
+
+      <RoundDrawer
+        detail={drawerDetail}
+        loading={drawerLoading}
+        onClose={() => {
+          setDrawerDetail(null);
+          setDrawerLoading(false);
+        }}
+      />
     </div>
   );
 }
