@@ -133,6 +133,26 @@ class MemorySpec(BaseModel):
     ace: AceMemorySpec = Field(default_factory=AceMemorySpec)
 
 
+class HyperbandSpec(BaseModel):
+    """Configuration for Successive Halving and Hyperband (Li & Jamieson, arXiv:1603.06560)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    eta: int = Field(default=2, ge=2, le=8)
+    min_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
+    max_candidates: int = Field(default=4, ge=2, le=16)
+    concurrency: int = Field(default=1, ge=1, le=8)
+    seed: int = 42
+    perspectives: list[str] = Field(
+        default_factory=lambda: [
+            "edge_cases_and_parsing",
+            "algorithmic_accuracy",
+            "error_recovery_and_guardrails",
+            "simplification_and_generalization",
+        ]
+    )
+
+
 class EvolveConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -143,6 +163,7 @@ class EvolveConfig(BaseModel):
     harness2: Harness2Spec = Field(default_factory=Harness2Spec)
     gepa: GepaSpec = Field(default_factory=GepaSpec)
     memory: MemorySpec = Field(default_factory=MemorySpec)
+    hyperband: HyperbandSpec = Field(default_factory=HyperbandSpec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
     security: SecurityPolicySpec = Field(default_factory=SecurityPolicySpec)

@@ -17,11 +17,14 @@ from rsi.algo import (
     ExperienceStore,
     GepaAlgo,
     Harness2Algo,
+    HyperbandAlgo,
     ParetoEntry,
     ParetoPool,
     ProbeCandidate,
+    SuccessiveHalvingAlgo,
     extract_slice_scores,
     load_algo,
+    sample_rung_subsets,
 )
 from rsi.contract import (
     AdapterConfig,
@@ -302,6 +305,8 @@ class Scheduler:
                 rec = self._execute_harness2_round(round_id)
             elif isinstance(self.algo, GepaAlgo):
                 rec = self._execute_gepa_round(round_id)
+            elif isinstance(self.algo, (SuccessiveHalvingAlgo, HyperbandAlgo)):
+                rec = self._execute_hyperband_round(round_id)
             else:
                 rec = self._execute_round(round_id)
             produced.append(rec)
@@ -1356,3 +1361,373 @@ class Scheduler:
                 return record
         finally:
             self.repo.remove_worktree(round_id)
+
+    def _execute_hyperband_round(self, round_id: str) -> LedgerRecord:
+        assert isinstance(self.algo, (SuccessiveHalvingAlgo, HyperbandAlgo))
+        t0 = time.monotonic()
+        trace_rel = f"runs/{round_id}/trace.jsonl"
+        tracer = RoundTracer(self.state_dir / trace_rel)
+        seed_sha = self.repo.resolve_ref("seed")
+        primary = self.adapter.score.primary
+        hb_cfg = self.evolve.hyperband
+
+        records = self.ledger.list_records()
+        non_base_count = sum(1 for r in records if r.round != "seed")
+        parent_sha = self.algo.select_parent(records, seed_sha)
+        parent_round = "seed"
+        for r in reversed(records):
+            if r.diff.sha == parent_sha:
+                parent_round = r.round
+                break
+
+        bracket = self.algo.select_bracket(hb_cfg, non_base_count)
+        champ_dev, champ_holdout = self._load_champion_scores()
+        rung_subsets = sample_rung_subsets(
+            champ_dev,
+            bracket.rung_fractions,
+            seed=hb_cfg.seed + non_base_count,
+        )
+
+        self.ledger.save_checkpoint(round_id, "select", status="running", parent_ref=parent_sha)
+        tracer.emit(
+            "select",
+            "hyperband_bracket_selected",
+            algo=self.algo.name,
+            parent_round=parent_round,
+            parent_sha=parent_sha,
+            bracket=bracket.bracket_index,
+            initial_candidates=bracket.initial_candidates,
+            rung_fractions=list(bracket.rung_fractions),
+            rung_survivors=list(bracket.rung_survivors),
+        )
+
+        run_dir = self.state_dir / "runs" / round_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        evidence = build_evidence_bundle(champ_dev, self.adapter, parent_round=parent_round)
+        evidence_path = run_dir / "evidence.json"
+        evidence_path.write_text(evidence.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        exp_store = ExperienceStore(self.state_dir / "EXPERIENCE.md", max_chars=self.evolve.harness2.experience_max_chars)
+        dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
+        dev_ref = dev_data_path if dev_data_path.exists() else None
+
+        created_worktrees: list[str] = []
+        total_cost_usd: float | None = None
+        total_cost_tokens: int | None = None
+        last_improver_info: ImproverInfo | None = None
+
+        def _add_cost(usd: float | None, tokens: int | None) -> None:
+            nonlocal total_cost_usd, total_cost_tokens
+            if usd is not None:
+                total_cost_usd = (total_cost_usd or 0.0) + usd
+            if tokens is not None:
+                total_cost_tokens = (total_cost_tokens or 0) + tokens
+
+        try:
+            with self._round_security_proxy(round_id) as proxy:
+                self.ledger.save_checkpoint(round_id, "improve", parent_ref=parent_sha)
+                git_lock = threading.Lock()
+                trace_lock = threading.Lock()
+                perspectives = hb_cfg.perspectives or ["general_improvement"]
+
+                cand_specs: list[tuple[int, str, str, str, Path]] = []
+                for idx in range(1, bracket.initial_candidates + 1):
+                    label = f"cand-{idx}"
+                    wt_id = f"{round_id}-{label}"
+                    perspective = perspectives[(idx - 1) % len(perspectives)]
+                    wt = self.repo.create_worktree(wt_id, parent_sha)
+                    created_worktrees.append(wt_id)
+                    cand_specs.append((idx, label, wt_id, perspective, wt))
+
+                def _prepare_candidate(
+                    spec: tuple[int, str, str, str, Path],
+                ) -> tuple[int, dict[str, Any] | None, ImproverInfo | None, float | None, int | None, bool, str]:
+                    idx, label, wt_id, perspective, wt = spec
+                    prompt = self.algo.build_propose_prompt(
+                        round_id=round_id,
+                        candidate_label=label,
+                        perspective=perspective,
+                        bracket=bracket,
+                        mutable_paths=list(self.adapter.mutable),
+                        evidence_path=evidence_path,
+                        experience_path=exp_store.path if exp_store.path.is_file() else None,
+                        dev_data_path=dev_ref,
+                    )
+                    ctx = ImproveContext(
+                        round_id=round_id,
+                        worktree=wt,
+                        mutable_paths=list(self.adapter.mutable),
+                        evidence_path=evidence_path,
+                        dev_data_path=dev_ref,
+                        timeout_s=self.evolve.improver.timeout,
+                        prompt_override=prompt,
+                        experience_path=exp_store.path if exp_store.path.is_file() else None,
+                        candidate_label=label,
+                    )
+                    imp_res = self.improver.improve(ctx)
+                    info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
+                    with trace_lock:
+                        tracer.emit("propose", "completed", label=label, perspective=perspective, status=imp_res.status, summary=imp_res.summary)
+
+                    if proxy.violations and self.security.network.on_violation == "reject_round":
+                        reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                        return idx, None, info, imp_res.usd, imp_res.tokens, True, f"network policy violation: {reasons}"
+
+                    if imp_res.status != "ok":
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
+
+                    with git_lock:
+                        diff_check = self.repo.validate_mutable_diff(
+                            wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+                        )
+                    if not diff_check.ok or not diff_check.files:
+                        with trace_lock:
+                            tracer.emit("validate", "candidate_rejected", label=label, ok=diff_check.ok, violations=diff_check.violations)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
+
+                    guard_res = scan_worktree_diff(wt, diff_check.files, self.security.diff_guard)
+                    if not guard_res.ok:
+                        with trace_lock:
+                            tracer.emit("security", "diff_guard_violation", label=label, violations=guard_res.violations)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
+
+                    with git_lock:
+                        cand_sha = self.repo.commit_candidate(wt, f"rsi: {self.algo.name} {round_id} {label}")
+                    diff_summary = DiffSummary(
+                        files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=cand_sha
+                    )
+                    build_res = self.runner.run_build(wt_id, wt, self.adapter)
+                    if not build_res.ok:
+                        with trace_lock:
+                            tracer.emit("build", "candidate_failed", label=label, exit_code=build_res.exit_code)
+                        return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
+
+                    return (
+                        idx,
+                        {
+                            "idx": idx,
+                            "label": label,
+                            "wt_id": wt_id,
+                            "wt": wt,
+                            "perspective": perspective,
+                            "sha": cand_sha,
+                            "diff": diff_summary,
+                            "files": list(diff_check.files),
+                            "summary": imp_res.summary,
+                            "build_dir": build_res.build_dir,
+                            "full_dev_report": None,
+                            "image_digest": "",
+                            "last_score": float("-inf"),
+                        },
+                        info,
+                        imp_res.usd,
+                        imp_res.tokens,
+                        False,
+                        "",
+                    )
+
+                workers = min(len(cand_specs), max(1, hb_cfg.concurrency))
+                if workers > 1:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        prep_results = list(pool.map(_prepare_candidate, cand_specs))
+                else:
+                    prep_results = [_prepare_candidate(s) for s in cand_specs]
+
+                prep_results.sort(key=lambda item: item[0])
+                survivors: list[dict[str, Any]] = []
+                for _, cand_obj, info, usd, tokens, is_cheat, cheat_reason in prep_results:
+                    if info is not None:
+                        last_improver_info = info
+                    _add_cost(usd, tokens)
+                    if is_cheat:
+                        return self._finalize(
+                            round_id, parent_round, DiffSummary(), {},
+                            GateDecision(decision="cheat_detected", reason=cheat_reason),
+                            last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, "", trace_rel, tracer,
+                        )
+                    if cand_obj is not None:
+                        survivors.append(cand_obj)
+
+                if not survivors:
+                    return self._finalize(
+                        round_id, parent_round, DiffSummary(), {},
+                        GateDecision(decision="improver_failed", reason=f"all {self.algo.name} candidates invalid or failed build"),
+                        last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, "", trace_rel, tracer,
+                    )
+
+                # Multi-rung Successive Halving tournament
+                self.ledger.save_checkpoint(round_id, "evaluate_dev", parent_ref=parent_sha)
+                for rung_idx, (frac, keep_k, subset_ids) in enumerate(
+                    zip(bracket.rung_fractions, bracket.rung_survivors, rung_subsets, strict=True)
+                ):
+                    def _eval_rung(cand: dict[str, Any]) -> tuple[dict[str, Any], float | None, ScoreReportModel | None, str, bool, str]:
+                        rung_eval_id = f"{cand['wt_id']}-r{rung_idx}"
+                        res = self.runner.run_eval(
+                            rung_eval_id,
+                            cand["wt"],
+                            self.adapter,
+                            self.adapter_dir,
+                            split_name="dev",
+                            build_dir=cand["build_dir"],
+                            subset_ids=subset_ids,
+                        )
+                        if proxy.violations and self.security.network.on_violation == "reject_round":
+                            reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                            return cand, None, None, res.image_digest, True, f"network policy violation during rung {rung_idx}: {reasons}"
+                        if not res.ok or res.report is None:
+                            return cand, None, None, res.image_digest, False, res.reason
+                        if subset_ids is None:
+                            with git_lock:
+                                self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in res.report.cases])
+                        return cand, res.report.scores[primary], res.report, res.image_digest, False, ""
+
+                    rung_workers = min(len(survivors), max(1, hb_cfg.concurrency))
+                    if rung_workers > 1:
+                        with ThreadPoolExecutor(max_workers=rung_workers) as pool:
+                            eval_outs = list(pool.map(_eval_rung, survivors))
+                    else:
+                        eval_outs = [_eval_rung(c) for c in survivors]
+
+                    scored: list[dict[str, Any]] = []
+                    rung_scores_log: dict[str, float] = {}
+                    for cand, score_val, report, digest, is_cheat, err_reason in eval_outs:
+                        if is_cheat:
+                            return self._finalize(
+                                round_id, parent_round, cand["diff"], {},
+                                GateDecision(decision="cheat_detected", reason=err_reason),
+                                last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, digest, trace_rel, tracer,
+                            )
+                        if score_val is None or report is None:
+                            tracer.emit("hyperband", "rung_eval_invalid", rung=rung_idx, label=cand["label"], reason=err_reason)
+                            continue
+                        cand["last_score"] = score_val
+                        cand["image_digest"] = digest
+                        if subset_ids is None:
+                            cand["full_dev_report"] = report
+                        rung_scores_log[cand["label"]] = score_val
+                        scored.append(cand)
+
+                    if not scored:
+                        return self._finalize(
+                            round_id, parent_round, DiffSummary(), {},
+                            GateDecision(decision="eval_invalid", reason=f"all candidates failed at rung {rung_idx}"),
+                            last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, "", trace_rel, tracer,
+                        )
+
+                    scored.sort(key=lambda c: (-c["last_score"], c["idx"]))
+                    survivors = scored[: max(1, keep_k)]
+                    tracer.emit(
+                        "hyperband",
+                        "rung_completed",
+                        bracket=bracket.bracket_index,
+                        rung=rung_idx,
+                        fraction=frac,
+                        subset_size=len(subset_ids) if subset_ids is not None else len(champ_dev.cases),
+                        evaluated=len(scored),
+                        survivors=[c["label"] for c in survivors],
+                        scores=rung_scores_log,
+                    )
+
+                winner = survivors[0]
+                if winner["full_dev_report"] is None:
+                    full_res = self.runner.run_eval(
+                        f"{winner['wt_id']}-full",
+                        winner["wt"],
+                        self.adapter,
+                        self.adapter_dir,
+                        split_name="dev",
+                        build_dir=winner["build_dir"],
+                        subset_ids=None,
+                    )
+                    if not full_res.ok or full_res.report is None:
+                        return self._finalize(
+                            round_id, parent_round, winner["diff"], {},
+                            GateDecision(decision="eval_invalid", reason=f"winner full dev eval failed: {full_res.reason}"),
+                            last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, full_res.image_digest, trace_rel, tracer,
+                        )
+                    self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in full_res.report.cases])
+                    winner["full_dev_report"] = full_res.report
+                    winner["image_digest"] = full_res.image_digest
+
+                winner_dev: ScoreReportModel = winner["full_dev_report"]
+                self.repo.tag_round(round_id, winner["sha"])
+
+                # Gate on full dev
+                self.ledger.save_checkpoint(round_id, "gate", parent_ref=parent_sha, candidate_sha=winner["sha"])
+                dev_gate = evaluate_dev_gate(winner_dev, champ_dev, self.adapter, self.evolve)
+                tracer.emit("gate", "dev_evaluated", winner=winner["label"], decision=dev_gate.decision, reason=dev_gate.reason, delta=dev_gate.delta)
+                if dev_gate.decision != "promote":
+                    exp_store.append_lesson(
+                        round_id=round_id,
+                        decision=dev_gate.decision,
+                        delta=dev_gate.delta,
+                        summary=f"{self.algo.name} (s={bracket.bracket_index}) rejected {winner['label']}: {winner['summary']}",
+                        files=winner["files"],
+                    )
+                    return self._finalize(
+                        round_id, parent_round, winner["diff"], {"dev": winner_dev.scores}, dev_gate,
+                        last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, winner["image_digest"], trace_rel, tracer,
+                    )
+
+                # Holdout evaluation on tournament winner only
+                self.ledger.save_checkpoint(round_id, "evaluate_holdout", parent_ref=parent_sha, candidate_sha=winner["sha"])
+                ho_res = self.runner.run_eval(
+                    round_id,
+                    winner["wt"],
+                    self.adapter,
+                    self.adapter_dir,
+                    split_name="holdout",
+                    build_dir=winner["build_dir"],
+                )
+                if not ho_res.ok or ho_res.report is None:
+                    return self._finalize(
+                        round_id, parent_round, winner["diff"], {"dev": winner_dev.scores},
+                        GateDecision(decision="eval_invalid", reason=f"holdout: {ho_res.reason}"),
+                        last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, winner["image_digest"], trace_rel, tracer,
+                    )
+                self.ledger.verify_or_store_case_ids("holdout", [c.case_id for c in ho_res.report.cases])
+
+                ho_gate = evaluate_holdout_gate(
+                    ho_res.report.scores[primary],
+                    champ_holdout.scores[primary],
+                    self.evolve.gate.holdout.accept_if,
+                )
+                scores_payload = {"dev": winner_dev.scores, "holdout": ho_res.report.scores}
+                if ho_gate.decision != "promote":
+                    exp_store.append_lesson(
+                        round_id=round_id,
+                        decision="overfit",
+                        delta=dev_gate.delta,
+                        summary=f"{self.algo.name} (s={bracket.bracket_index}) overfit {winner['label']}: {winner['summary']}",
+                        files=winner["files"],
+                    )
+                    return self._finalize(
+                        round_id, parent_round, winner["diff"], scores_payload, ho_gate,
+                        last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, winner["image_digest"], trace_rel, tracer,
+                    )
+
+                # Promote tournament winner
+                self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent_sha, candidate_sha=winner["sha"])
+                final_gate = GateDecision(
+                    decision="promote",
+                    reason=f"{self.algo.name}_s{bracket.bracket_index}_winner_{winner['label']}",
+                    delta=dev_gate.delta,
+                )
+                record = self._finalize(
+                    round_id, parent_round, winner["diff"], scores_payload, final_gate,
+                    last_improver_info, total_cost_usd, total_cost_tokens, time.monotonic() - t0, winner["image_digest"], trace_rel, tracer,
+                    mark_done=False,
+                )
+                self._save_champion_scores(winner_dev, ho_res.report)
+                self.repo.set_champion(winner["sha"])
+                exp_store.append_lesson(
+                    round_id=round_id,
+                    decision="promote",
+                    delta=dev_gate.delta,
+                    summary=f"{self.algo.name} (s={bracket.bracket_index}) promoted {winner['label']}: {winner['summary']}",
+                    files=winner["files"],
+                )
+                self.ledger.mark_checkpoint_done(round_id)
+                return record
+        finally:
+            for wt_id in created_worktrees:
+                self.repo.remove_worktree(wt_id)
