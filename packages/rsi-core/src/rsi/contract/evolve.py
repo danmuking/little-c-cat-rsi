@@ -153,6 +153,19 @@ class HyperbandSpec(BaseModel):
     )
 
 
+class MapElitesSpec(BaseModel):
+    """Configuration for MAP-Elites + Multi-Island Evolution (Mouret & Clune 2015; FunSearch/AlphaEvolve)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    num_islands: int = Field(default=3, ge=1, le=12)
+    feature_bins: int = Field(default=5, ge=2, le=20)
+    inspirations: int = Field(default=2, ge=0, le=6)
+    migration_every: int = Field(default=4, ge=1)
+    exploration_prob: float = Field(default=0.25, ge=0.0, le=1.0)
+    seed: int = 42
+
+
 class EvolveConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -164,6 +177,7 @@ class EvolveConfig(BaseModel):
     gepa: GepaSpec = Field(default_factory=GepaSpec)
     memory: MemorySpec = Field(default_factory=MemorySpec)
     hyperband: HyperbandSpec = Field(default_factory=HyperbandSpec)
+    map_elites: MapElitesSpec = Field(default_factory=MapElitesSpec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
     security: SecurityPolicySpec = Field(default_factory=SecurityPolicySpec)

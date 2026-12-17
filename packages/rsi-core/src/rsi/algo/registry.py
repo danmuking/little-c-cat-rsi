@@ -7,6 +7,7 @@ from rsi.algo.gepa import GepaAlgo
 from rsi.algo.harness2 import Harness2Algo
 from rsi.algo.hill_climb import HillClimbAlgo
 from rsi.algo.hyperband import HyperbandAlgo, SuccessiveHalvingAlgo
+from rsi.algo.map_elites import MapElitesAlgo
 
 
 def load_algo(spec: str) -> Algo:
@@ -20,6 +21,8 @@ def load_algo(spec: str) -> Algo:
         return SuccessiveHalvingAlgo()
     if spec == "hyperband":
         return HyperbandAlgo()
+    if spec == "map_elites":
+        return MapElitesAlgo()
     if spec.startswith("custom:"):
         target = spec[len("custom:") :]
         module_name, _, attr_name = target.rpartition(".")

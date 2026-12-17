@@ -10,22 +10,32 @@ from rsi.algo.hyperband import (
     build_sh_bracket,
     sample_rung_subsets,
 )
+from rsi.algo.map_elites import (
+    EliteEntry,
+    MapElitesAlgo,
+    MapElitesArchive,
+    compute_behavioral_cell,
+)
 from rsi.algo.registry import load_algo
 
 __all__ = [
     "Algo",
     "BracketSpec",
+    "EliteEntry",
     "ExperienceStore",
     "GepaAlgo",
     "Harness2Algo",
     "HillClimbAlgo",
     "HyperbandAlgo",
+    "MapElitesAlgo",
+    "MapElitesArchive",
     "ParetoEntry",
     "ParetoPool",
     "ProbeCandidate",
     "SuccessiveHalvingAlgo",
     "build_hyperband_brackets",
     "build_sh_bracket",
+    "compute_behavioral_cell",
     "extract_slice_scores",
     "load_algo",
     "sample_rung_subsets",

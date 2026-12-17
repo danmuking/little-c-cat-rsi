@@ -14,14 +14,18 @@ from pathlib import Path
 from typing import Any
 
 from rsi.algo import (
+    EliteEntry,
     ExperienceStore,
     GepaAlgo,
     Harness2Algo,
     HyperbandAlgo,
+    MapElitesAlgo,
+    MapElitesArchive,
     ParetoEntry,
     ParetoPool,
     ProbeCandidate,
     SuccessiveHalvingAlgo,
+    compute_behavioral_cell,
     extract_slice_scores,
     load_algo,
     sample_rung_subsets,
@@ -307,6 +311,8 @@ class Scheduler:
                 rec = self._execute_gepa_round(round_id)
             elif isinstance(self.algo, (SuccessiveHalvingAlgo, HyperbandAlgo)):
                 rec = self._execute_hyperband_round(round_id)
+            elif isinstance(self.algo, MapElitesAlgo):
+                rec = self._execute_map_elites_round(round_id)
             else:
                 rec = self._execute_round(round_id)
             produced.append(rec)
@@ -1024,7 +1030,6 @@ class Scheduler:
         finally:
             for wt_id in created_worktrees:
                 self.repo.remove_worktree(wt_id)
-
     def _execute_gepa_round(self, round_id: str) -> LedgerRecord:
         assert isinstance(self.algo, GepaAlgo)
         t0 = time.monotonic()
@@ -1731,3 +1736,272 @@ class Scheduler:
         finally:
             for wt_id in created_worktrees:
                 self.repo.remove_worktree(wt_id)
+
+    def _execute_map_elites_round(self, round_id: str) -> LedgerRecord:
+        assert isinstance(self.algo, MapElitesAlgo)
+        t0 = time.monotonic()
+        trace_rel = f"runs/{round_id}/trace.jsonl"
+        tracer = RoundTracer(self.state_dir / trace_rel)
+        seed_sha = self.repo.resolve_ref("seed")
+        primary = self.adapter.score.primary
+        me_cfg = self.evolve.map_elites
+
+        records = self.ledger.list_records()
+        non_base_count = sum(1 for r in records if r.round != "seed")
+        champ_dev, champ_holdout = self._load_champion_scores()
+
+        archive = MapElitesArchive(
+            self.state_dir / "map_elites_archive.json",
+            num_islands=me_cfg.num_islands,
+            feature_bins=me_cfg.feature_bins,
+        )
+        seed_cell, seed_groups = compute_behavioral_cell(
+            champ_dev, primary, DiffSummary(), feature_bins=me_cfg.feature_bins
+        )
+        seed_rec = next((r for r in records if r.round == "seed"), None)
+        seed_score = seed_rec.scores.get("dev", {}).get(primary, champ_dev.scores[primary]) if seed_rec else champ_dev.scores[primary]
+        archive.ensure_seeded(
+            EliteEntry(
+                round_id="seed",
+                sha=seed_sha,
+                score=seed_score,
+                cell=seed_cell,
+                island_id=0,
+                diff_lines=0,
+                summary="initial baseline",
+                group_scores=seed_groups,
+            )
+        )
+
+        island_id = self.algo.active_island(non_base_count, me_cfg.num_islands)
+        parent = archive.select_parent(
+            island_id,
+            exploration_prob=me_cfg.exploration_prob,
+            seed=me_cfg.seed + non_base_count,
+        )
+        inspirations = archive.sample_inspirations(
+            island_id,
+            exclude_sha=parent.sha,
+            k=me_cfg.inspirations,
+            seed=me_cfg.seed + non_base_count * 31 + 7,
+        )
+
+        self.ledger.save_checkpoint(round_id, "select", status="running", parent_ref=parent.sha)
+        tracer.emit(
+            "select",
+            "map_elites_selected",
+            island_id=island_id,
+            parent_round=parent.round_id,
+            parent_sha=parent.sha,
+            parent_cell=list(parent.cell),
+            inspirations=[e.round_id for e in inspirations],
+            occupied_niches=archive.total_occupied_niches(),
+        )
+
+        run_dir = self.state_dir / "runs" / round_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        evidence = build_evidence_bundle(champ_dev, self.adapter, parent_round=parent.round_id)
+        evidence_path = run_dir / "evidence.json"
+        evidence_path.write_text(evidence.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        exp_store = ExperienceStore(self.state_dir / "EXPERIENCE.md", max_chars=self.evolve.harness2.experience_max_chars)
+        dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
+        dev_ref = dev_data_path if dev_data_path.exists() else None
+
+        wt = self.repo.create_worktree(round_id, parent.sha)
+        diff_summary = DiffSummary()
+        improver_info: ImproverInfo | None = None
+        cost_usd: float | None = None
+        cost_tokens: int | None = None
+        eval_digest = ""
+
+        try:
+            with self._round_security_proxy(round_id) as proxy:
+                self.ledger.save_checkpoint(round_id, "improve", parent_ref=parent.sha)
+                prompt = self.algo.build_propose_prompt(
+                    round_id=round_id,
+                    island_id=island_id,
+                    parent=parent,
+                    inspirations=inspirations,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=evidence_path,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                    dev_data_path=dev_ref,
+                )
+                ctx = ImproveContext(
+                    round_id=round_id,
+                    worktree=wt,
+                    mutable_paths=list(self.adapter.mutable),
+                    evidence_path=evidence_path,
+                    dev_data_path=dev_ref,
+                    timeout_s=self.evolve.improver.timeout,
+                    prompt_override=prompt,
+                    experience_path=exp_store.path if exp_store.path.is_file() else None,
+                )
+                imp_res = self.improver.improve(ctx)
+                improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
+                cost_usd = imp_res.usd
+                cost_tokens = imp_res.tokens
+                tracer.emit("improve", "completed", status=imp_res.status, summary=imp_res.summary, island_id=island_id)
+
+                if proxy.violations and self.security.network.on_violation == "reject_round":
+                    reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="cheat_detected", reason=f"network policy violation: {reasons}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                if imp_res.status != "ok":
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="improver_failed", reason=imp_res.summary or imp_res.status),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                self.ledger.save_checkpoint(round_id, "validate", parent_ref=parent.sha)
+                diff_check = self.repo.validate_mutable_diff(
+                    wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent.sha
+                )
+                if not diff_check.ok or not diff_check.files:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="invalid_diff", reason="; ".join(diff_check.violations) or "empty diff"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                guard_res = scan_worktree_diff(wt, diff_check.files, self.security.diff_guard)
+                if not guard_res.ok:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="cheat_detected", reason="; ".join(guard_res.violations)),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                cand_sha = self.repo.commit_candidate(wt, f"rsi: map_elites {round_id} island-{island_id}")
+                diff_summary = DiffSummary(
+                    files=len(diff_check.files), added=diff_check.added, removed=diff_check.removed, sha=cand_sha
+                )
+
+                self.ledger.save_checkpoint(round_id, "build", parent_ref=parent.sha, candidate_sha=cand_sha)
+                build_res = self.runner.run_build(round_id, wt, self.adapter)
+                if not build_res.ok:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="build_failed", reason=f"build exit_code={build_res.exit_code}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                self.ledger.save_checkpoint(round_id, "evaluate_dev", parent_ref=parent.sha, candidate_sha=cand_sha)
+                dev_res = self.runner.run_eval(
+                    round_id, wt, self.adapter, self.adapter_dir, split_name="dev", build_dir=build_res.build_dir
+                )
+                eval_digest = dev_res.image_digest
+                if proxy.violations and self.security.network.on_violation == "reject_round":
+                    reasons = "; ".join(f"{v.method} {v.target} ({v.reason})" for v in proxy.violations[:5])
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="cheat_detected", reason=f"network policy violation during eval: {reasons}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                if not dev_res.ok or dev_res.report is None:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {},
+                        GateDecision(decision="eval_invalid", reason=dev_res.reason),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                self.ledger.verify_or_store_case_ids("dev", [c.case_id for c in dev_res.report.cases])
+
+                cell, group_scores = compute_behavioral_cell(
+                    dev_res.report, primary, diff_summary, feature_bins=me_cfg.feature_bins
+                )
+                admitted, replaced = archive.add(
+                    EliteEntry(
+                        round_id=round_id,
+                        sha=cand_sha,
+                        score=dev_res.report.scores[primary],
+                        cell=cell,
+                        island_id=island_id,
+                        diff_lines=diff_summary.added + diff_summary.removed,
+                        summary=imp_res.summary,
+                        group_scores=group_scores,
+                    ),
+                    island_id,
+                )
+                tracer.emit(
+                    "map_elites",
+                    "archive_updated",
+                    island_id=island_id,
+                    cell=list(cell),
+                    admitted=admitted,
+                    replaced=replaced,
+                    occupied_niches=archive.total_occupied_niches(),
+                )
+
+                if (non_base_count + 1) % me_cfg.migration_every == 0:
+                    migrated = archive.migrate_ring()
+                    tracer.emit("map_elites", "island_migration", migrated=migrated, occupied_niches=archive.total_occupied_niches())
+
+                self.repo.tag_round(round_id, cand_sha)
+
+                self.ledger.save_checkpoint(round_id, "gate", parent_ref=parent.sha, candidate_sha=cand_sha)
+                dev_gate = evaluate_dev_gate(dev_res.report, champ_dev, self.adapter, self.evolve)
+                if dev_gate.decision != "promote":
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {"dev": dev_res.report.scores}, dev_gate,
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                self.ledger.save_checkpoint(round_id, "evaluate_holdout", parent_ref=parent.sha, candidate_sha=cand_sha)
+                ho_res = self.runner.run_eval(
+                    round_id, wt, self.adapter, self.adapter_dir, split_name="holdout", build_dir=build_res.build_dir
+                )
+                if not ho_res.ok or ho_res.report is None:
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, {"dev": dev_res.report.scores},
+                        GateDecision(decision="eval_invalid", reason=f"holdout: {ho_res.reason}"),
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+                self.ledger.verify_or_store_case_ids("holdout", [c.case_id for c in ho_res.report.cases])
+
+                ho_gate = evaluate_holdout_gate(
+                    ho_res.report.scores[primary],
+                    champ_holdout.scores[primary],
+                    self.evolve.gate.holdout.accept_if,
+                )
+                scores_payload = {"dev": dev_res.report.scores, "holdout": ho_res.report.scores}
+                if ho_gate.decision != "promote":
+                    exp_store.append_lesson(
+                        round_id=round_id,
+                        decision="overfit",
+                        delta=dev_gate.delta,
+                        summary=f"MAP-Elites (island-{island_id}, cell={cell}) overfit: {imp_res.summary}",
+                        files=diff_check.files,
+                    )
+                    return self._finalize(
+                        round_id, parent.round_id, diff_summary, scores_payload, ho_gate,
+                        improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    )
+
+                self.ledger.save_checkpoint(round_id, "record_promote", parent_ref=parent.sha, candidate_sha=cand_sha)
+                final_gate = GateDecision(
+                    decision="promote",
+                    reason=f"map_elites_island{island_id}_cell_{cell[0]}_{cell[1]}",
+                    delta=dev_gate.delta,
+                )
+                record = self._finalize(
+                    round_id, parent.round_id, diff_summary, scores_payload, final_gate,
+                    improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
+                    mark_done=False,
+                )
+                self._save_champion_scores(dev_res.report, ho_res.report)
+                self.repo.set_champion(cand_sha)
+                exp_store.append_lesson(
+                    round_id=round_id,
+                    decision="promote",
+                    delta=dev_gate.delta,
+                    summary=f"MAP-Elites (island-{island_id}, cell={cell}) promoted: {imp_res.summary}",
+                    files=diff_check.files,
+                )
+                self.ledger.mark_checkpoint_done(round_id)
+                return record
+        finally:
+            self.repo.remove_worktree(round_id)
