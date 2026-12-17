@@ -12,6 +12,7 @@ Version **0.1.0** is declared in [`pyproject.toml`](pyproject.toml) and [`packag
 - **Closed loop.** Each round is checkpointed as `select` → `improve` → `validate` → `build` → `evaluate_dev` → `gate` → `evaluate_holdout` → `record_promote`. Holdout evaluation runs only after the dev gate returns `promote`.
 - **Pluggable algorithms.** `hill_climb` (one candidate, strict improvement), `harness2` (propose × K, probe on dev, compose, keep the composed candidate only when its dev score is at least the best probe), and `gepa` (Pareto pool, reflective minibatch mutation, complementary crossover). `algo: custom:package.module.Attr` loads another implementation of the same protocol.
 - **Pluggable improvers.** `mock` (scripted, no model), `antigravity` (`agy -p … --output-format json`), and `piagent` (`pi --mode json` against an OpenAI-compatible endpoint). `piagent` reads credentials from the environment or the first `.env` it finds (`.env` is gitignored). Trace text is redacted.
+- **ACE playbook memory.** Optional `memory.ace` (Agentic Context Engineering, arXiv:2510.04618). When enabled, the improver receives active bullets from `.rsi/ace/playbook.json` (id, section, helpful and harmful counts). After the round, a reflector records success and failure separately, including dev rejects, build and eval failures, and holdout overfit. A curator emits incremental deltas. A deterministic merge applies them, so the playbook is not rewritten as a whole. `enabled` defaults to false, which leaves `.rsi/EXPERIENCE.md` as the only experience file for `harness2` and `gepa`. `reflector: llm` with no configured model uses the offline extractor.
 - **Dev and holdout gates.** Dev promotion requires strict improvement (`min_delta`, default `3 * noise.sigma`) and optional per-case regression tolerance. Holdout uses a constrained `accept_if` expression. `gate.holdout.every` must be `1`. `hill_climb` requires `budget.candidates_per_round: 1`.
 - **Isolation.** Candidates live in git worktrees of `.rsi/artifact.git`. The diff check rejects paths outside `mutable`, unexpected commits, gitignored files, and symlinks that leave the worktree. The Docker runner forces `network: none`, a read-only root, CPU / memory / PID limits, and `no-new-privileges`. Build and smoke run as UID 65534 with all capabilities dropped. Eval containers stage the split at mode `0600`; `rsi_eval.spawn_unprivileged` drops the candidate process to UID 65534.
 - **Host-side score checks.** A non-zero exit or a missing `score.json` fails the round. Schema v1 reports are checked for finite values, declared bounds, repeat counts, weighted-aggregate consistency, and a stable `case_id` fingerprint per split.
@@ -41,12 +42,16 @@ flowchart TD
   algo["hill_climb · harness2 · gepa"] -.-> select
   improver["mock · antigravity · piagent"] -.-> improve
   repo[(".rsi/artifact.git")] -.-> improve
+  playbook[(".rsi/ace/playbook.json")] -.-> improve
+  record -.-> playbook
   runner["DockerRunner or ExternalHarnessRunner"] -.-> build
   runner -.-> dev
   runner -.-> holdout
 ```
 
 `harness2` inserts a dev-only probe of K candidates and an optional compose step before the dev gate. `gepa` samples a parent from `.rsi/gepa_pool.json` and still withholds holdout until the dev gate promotes. `ExternalHarnessRunner` is for benchmarks that already sandbox each task; it applies the same score checks.
+
+With `memory.ace.enabled: true`, the scheduler loads the playbook before `improve` and, after `record_promote`, reflects on that round's gate outcome. Discarded `harness2` probes are recorded too. The merge writes `.rsi/ace/playbook.json`, appends `.rsi/ace/deltas.jsonl`, and refreshes `.rsi/ace/PLAYBOOK.md`. `harness2` and `gepa` still append promote and overfit lines to `.rsi/EXPERIENCE.md`.
 
 ## Quickstart
 
@@ -160,6 +165,14 @@ gate:
     accept_if: ">= champion - 0.003"
 sealed:
   report_only: true
+memory:
+  ace:
+    enabled: true
+    max_active_bullets: 48
+    max_context_chars: 4000
+    dedup_similarity: 0.82
+    prune_min_utility: 0.25
+    reflector: deterministic
 ```
 
 `accept_if` accepts only a comparison against `champion` plus or minus a finite offset, or a finite literal (`>=`, `<=`, `>`, `<`).
@@ -179,6 +192,16 @@ Algorithm blocks:
 | `gepa.merge_prob` | `gepa` | Probability of trying a complementary crossover. |
 | `gepa.frontier_by` | `gepa` | `case` or `group`. |
 | `gepa.seed` | `gepa` | Parent and crossover sampling seed. |
+| `memory.ace.enabled` | any | Read and update `.rsi/ace/playbook.json`. Default `false`. |
+| `memory.ace.max_active_bullets` | ACE | Keep this many active bullets. Default `48`. Extra bullets are archived by utility, oldest id first on a tie. |
+| `memory.ace.max_context_chars` | ACE | Character budget for bullets placed in the improver prompt. Default `4000`. |
+| `memory.ace.max_context_bullets` | ACE | Maximum bullets in one prompt. Default `12`. |
+| `memory.ace.dedup_similarity` | ACE | Token-overlap / sequence similarity at which a new lesson reinforces an existing bullet in the same section. Default `0.82`. |
+| `memory.ace.prune_min_utility` | ACE | Prune when Laplace utility `(helpful + 1) / (helpful + harmful + 2)` falls below this. Default `0.25`. |
+| `memory.ace.min_feedback_to_prune` | ACE | `helpful + harmful` observations required before that utility prune. Default `2`. |
+| `memory.ace.reflector` | ACE | `deterministic` (default) or `llm`. `llm` uses the deterministic extractor when no reflector is injected or the call raises. |
+
+Bullet sections are `strategy`, `failure_mode`, `overfit_warning`, and `domain_insight`. Status is `active`, `archived`, or `pruned`. A generator may mark a shown bullet with `helpful:<id>` or `harmful:<id>`, or return `bullet_feedback`. Those tags increment counts. They do not replace the bullet text. Near-duplicate lessons update or reinforce the existing id. History stays in `playbook.json` after archive or prune.
 
 Core of the toy adapter ([`examples/toy/log_parse/adapter.yaml`](examples/toy/log_parse/adapter.yaml)). The file also sets `artifact.smoke_command`, `splits.sealed`, and `failure_codes`:
 
@@ -259,6 +282,7 @@ Pass the same document to a run with `rsi run --adapter <dir> --policy policy.ya
 │   │   ├── cli.py
 │   │   ├── scheduler.py           # round loop and crash resume
 │   │   ├── algo/                  # hill_climb, harness2, gepa
+│   │   ├── memory/                # ACE playbook: reflect, curate, merge
 │   │   ├── contract/              # adapter, evolve, score, ledger, security
 │   │   ├── improver/              # mock, antigravity, piagent
 │   │   ├── runner/                # docker, external_harness
@@ -279,7 +303,7 @@ Pass the same document to a run with `rsi run --adapter <dir> --policy policy.ya
     └── security/                  # isolation and bad-score rejection
 ```
 
-Per-adapter state under `<adapter>/.rsi/` includes `artifact.git`, `ledger.db`, `ledger.jsonl`, `worktrees/`, `runs/<round>/trace.jsonl`, and, when those algorithms run, `EXPERIENCE.md` and `gepa_pool.json`.
+Per-adapter state under `<adapter>/.rsi/` includes `artifact.git`, `ledger.db`, `ledger.jsonl`, `worktrees/`, `runs/<round>/trace.jsonl`, and, when those algorithms run, `EXPERIENCE.md` and `gepa_pool.json`. With ACE enabled, the same directory also holds `ace/playbook.json`, `ace/deltas.jsonl`, and `ace/PLAYBOOK.md`.
 
 ## Development and testing
 
@@ -296,7 +320,7 @@ uv run pytest tests/security -v
 uv run pytest tests -v
 ```
 
-`tests/unit` covers contracts, gates, the ledger, all three algorithms, improvers, security policy and proxy, the dashboard API, and the WorkBuddy adapter. `tests/integration` runs the 20-round toy loop (promote, reject, overfit, JSONL replay) and a mid-round `SIGKILL` resume. `tests/security` rejects an out-of-scope edit, checks that build/eval cannot read the rubric or the staged split, and rejects three bad reports: a score outside bounds, a non-zero exit, and a repeat-count mismatch.
+`tests/unit` covers contracts, gates, the ledger, all three algorithms, ACE playbook merge and scheduler wiring, improvers, security policy and proxy, the dashboard API, and the WorkBuddy adapter. `tests/integration` runs the 20-round toy loop (promote, reject, overfit, JSONL replay) and a mid-round `SIGKILL` resume. `tests/security` rejects an out-of-scope edit, checks that build/eval cannot read the rubric or the staged split, and rejects three bad reports: a score outside bounds, a non-zero exit, and a repeat-count mismatch.
 
 Export the Pydantic JSON Schemas with:
 
@@ -306,7 +330,7 @@ uv run rsi validate --adapter examples/toy/log_parse --export-schemas /tmp/rsi-s
 
 ## Roadmap
 
-The tree implements the closed loop and container isolation, the three algorithms and improvers, the external-harness runner, the WorkBuddy adapter, the overseer, and the read-only dashboard. Design notes and plans live in [`docs/superpowers/specs`](docs/superpowers/specs) and [`docs/superpowers/plans`](docs/superpowers/plans).
+The tree implements the closed loop and container isolation, the three algorithms and improvers, ACE playbook memory, the external-harness runner, the WorkBuddy adapter, the overseer, and the read-only dashboard. Design notes and plans live in [`docs/superpowers/specs`](docs/superpowers/specs) and [`docs/superpowers/plans`](docs/superpowers/plans).
 
 Those notes list scope that is still outside this repository: multi-tenant permissions, Kubernetes scheduling, and model training. There is no CI workflow in the tree.
 

@@ -88,6 +88,16 @@ def new_adapter(
                     "holdout": {"every": 1, "accept_if": ">= champion - 0.003"},
                 },
                 "sealed": {"report_only": True},
+                "memory": {
+                    "ace": {
+                        "enabled": True,
+                        "max_active_bullets": 48,
+                        "max_context_chars": 4000,
+                        "dedup_similarity": 0.82,
+                        "prune_min_utility": 0.25,
+                        "reflector": "deterministic",
+                    }
+                },
             },
             sort_keys=False,
         ),

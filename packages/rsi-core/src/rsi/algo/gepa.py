@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from rsi.contract import LedgerRecord, ScoreReportModel
+from rsi.memory.context import append_playbook
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,7 @@ class GepaAlgo:
         evidence_path: Path,
         dev_data_path: Path | None,
         experience_path: Path | None = None,
+        playbook_text: str | None = None,
     ) -> str:
         lines = [
             f"[GEPA Reflective Mutation | {round_id} | parent={parent.round_id}]",
@@ -226,6 +228,7 @@ class GepaAlgo:
         ]
         if experience_path is not None and experience_path.is_file():
             lines.append(f"Read accumulated transferable lessons (EXPERIENCE.md, read-only) at: {experience_path}")
+        append_playbook(lines, playbook_text)
         if dev_data_path is not None:
             lines.append(f"Read-only dev split reference: {dev_data_path}")
         lines.append(
@@ -262,14 +265,17 @@ class GepaAlgo:
         parent_b: ParetoEntry,
         mutable_paths: list[str],
         crossover_evidence_path: Path,
+        playbook_text: str | None = None,
     ) -> str:
-        return "\n".join(
-            [
-                f"[GEPA Crossover | {round_id} | {parent_a.round_id} x {parent_b.round_id}]",
-                f"Your worktree currently starts at parent A ({parent_a.round_id}).",
-                f"You may ONLY edit files matching these mutable paths: {', '.join(mutable_paths)}.",
-                f"Read the Pareto strengths of both parents and parent B's diff at: {crossover_evidence_path}",
-                "Synthesize a clean hybrid artifact that preserves parent A's leading slices while incorporating "
-                "parent B's strengths on its complementary leading slices.",
-            ]
+        lines = [
+            f"[GEPA Crossover | {round_id} | {parent_a.round_id} x {parent_b.round_id}]",
+            f"Your worktree currently starts at parent A ({parent_a.round_id}).",
+            f"You may ONLY edit files matching these mutable paths: {', '.join(mutable_paths)}.",
+            f"Read the Pareto strengths of both parents and parent B's diff at: {crossover_evidence_path}",
+        ]
+        append_playbook(lines, playbook_text)
+        lines.append(
+            "Synthesize a clean hybrid artifact that preserves parent A's leading slices while incorporating "
+            "parent B's strengths on its complementary leading slices."
         )
+        return "\n".join(lines)

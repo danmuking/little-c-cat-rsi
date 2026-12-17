@@ -9,6 +9,21 @@ from rsi.improver.base import ImproveContext, ImproveResult
 _ROUND_NUM_RE = re.compile(r"(\d+)$")
 
 
+def _bullet_feedback(step: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    raw = step.get("bullet_feedback") or []
+    if not isinstance(raw, list):
+        return ()
+    found: list[tuple[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        bullet_id = str(item.get("id") or item.get("bullet_id") or "").strip()
+        tag = str(item.get("tag") or "").strip().lower()
+        if bullet_id and tag in ("helpful", "harmful"):
+            found.append((bullet_id, tag))
+    return tuple(found)
+
+
 class MockImprover:
     """Deterministic scripted improver for M0/M1 acceptance and unit testing."""
 
@@ -77,6 +92,7 @@ class MockImprover:
                 wall_s=time.monotonic() - t0,
                 tokens=tokens,
                 usd=cost_usd,
+                bullet_feedback=_bullet_feedback(step),
             )
 
         if action == "append":
@@ -93,6 +109,7 @@ class MockImprover:
                 wall_s=time.monotonic() - t0,
                 tokens=tokens,
                 usd=cost_usd,
+                bullet_feedback=_bullet_feedback(step),
             )
 
         return ImproveResult(

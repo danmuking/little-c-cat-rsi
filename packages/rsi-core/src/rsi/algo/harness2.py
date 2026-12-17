@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from rsi.contract import DiffSummary, LedgerRecord, ScoreReportModel
+from rsi.memory.context import append_playbook
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class ProbeCandidate:
     probe_traces: dict[str, Any] | None
     build_dir: Path | None
     image_digest: str
+    bullet_feedback: tuple[tuple[str, str], ...] = ()
 
 
 class ExperienceStore:
@@ -109,6 +111,7 @@ class Harness2Algo:
         evidence_path: Path,
         experience_path: Path | None,
         dev_data_path: Path | None,
+        playbook_text: str | None = None,
     ) -> str:
         lines = [
             f"[Harness² Propose | {round_id} / {candidate_label}]",
@@ -118,6 +121,7 @@ class Harness2Algo:
         ]
         if experience_path is not None and experience_path.is_file():
             lines.append(f"Read prior transferable lessons (EXPERIENCE.md, read-only) at: {experience_path}")
+        append_playbook(lines, playbook_text)
         if dev_data_path is not None:
             lines.append(f"Read-only dev split reference: {dev_data_path}")
         lines.append(
@@ -163,6 +167,7 @@ class Harness2Algo:
         mutable_paths: list[str],
         compose_evidence_path: Path,
         experience_path: Path | None,
+        playbook_text: str | None = None,
     ) -> str:
         lines = [
             f"[Harness² Compose | {round_id}]",
@@ -171,6 +176,7 @@ class Harness2Algo:
         ]
         if experience_path is not None and experience_path.is_file():
             lines.append(f"Read prior transferable lessons (EXPERIENCE.md, read-only) at: {experience_path}")
+        append_playbook(lines, playbook_text)
         lines.append(
             "Synthesize a single clean successor harness that combines the strongest evidence-backed improvements "
             "from the probes while discarding changes that regressed or added context bloat."

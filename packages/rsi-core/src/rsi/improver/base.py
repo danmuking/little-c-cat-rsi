@@ -16,6 +16,8 @@ class ImproveContext:
     prompt_override: str | None = None
     experience_path: Path | None = None
     candidate_label: str = ""
+    playbook_text: str | None = None
+    playbook_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,7 @@ class ImproveResult:
     tokens: int | None = None
     usd: float | None = None
     raw_output: dict[str, Any] | None = None
+    bullet_feedback: tuple[tuple[str, str], ...] = ()
 
 
 class Improver(Protocol):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from rsi.contract.adapter import AdapterConfig, load_adapter
 from rsi.contract.evidence import EvidenceBundle, EvidenceCase
-from rsi.contract.evolve import EvolveConfig, load_evolve
+from rsi.contract.evolve import AceMemorySpec, EvolveConfig, MemorySpec, load_evolve
 from rsi.contract.ledger import CostInfo, DiffSummary, GateDecision, ImproverInfo, LedgerRecord
 from rsi.contract.score import CaseScoreModel, FailureItemModel, ScoreReportModel, validate_score_report
 from rsi.contract.security import (
@@ -38,6 +38,7 @@ def export_json_schemas(out_dir: Path) -> list[Path]:
 
 
 __all__ = [
+    "AceMemorySpec",
     "AdapterConfig",
     "AllowlistRule",
     "CaseScoreModel",
@@ -51,6 +52,7 @@ __all__ = [
     "GateDecision",
     "ImproverInfo",
     "LedgerRecord",
+    "MemorySpec",
     "NetworkPolicySpec",
     "ScoreReportModel",
     "SecurityPolicySpec",

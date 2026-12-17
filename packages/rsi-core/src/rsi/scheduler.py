@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,11 +38,29 @@ from rsi.contract import (
 )
 from rsi.evaluate import build_evidence_bundle
 from rsi.gate import evaluate_dev_gate, evaluate_holdout_gate
-from rsi.improver import ImproveContext, Improver, load_improver
+from rsi.improver import ImproveContext, ImproveResult, Improver, load_improver
+from rsi.memory import (
+    AceMemory,
+    BulletFeedback,
+    GeneratorView,
+    RoundEvidence,
+    collect_feedback,
+    stage_for_decision,
+)
 from rsi.ledger import LedgerStore, RoundTracer
 from rsi.runner import create_runner
 from rsi.security import PolicyProxyServer, merge_security_policies, scan_worktree_diff
 from rsi.versions import ArtifactRepo
+
+
+@dataclass
+class _AceHint:
+    summary: str = ""
+    files: list[str] = field(default_factory=list)
+    label: str = ""
+    feedback: list[BulletFeedback] = field(default_factory=list)
+    evidence_refs: list[str] = field(default_factory=list)
+    gate_stage: str = ""
 
 
 class Scheduler:
@@ -55,6 +74,7 @@ class Scheduler:
         runner: Any | None = None,
         improver: Improver | None = None,
         global_policy_path: Path | None = None,
+        ace_reflector: Any | None = None,
     ) -> None:
         self.adapter_dir = adapter_dir.resolve()
         self.adapter: AdapterConfig = load_adapter(self.adapter_dir / "adapter.yaml")
@@ -70,9 +90,74 @@ class Scheduler:
         self.runner = runner if runner is not None else create_runner(self.adapter, self.state_dir)
         self.improver = improver if improver is not None else load_improver(self.evolve)
         self.algo = load_algo(self.evolve.algo)
+        self.ace = AceMemory(self.state_dir, self.evolve.memory.ace, reflector=ace_reflector)
+        self._ace_hint = _AceHint()
 
         self._champ_dev_path = self.state_dir / "champion_dev_score.json"
         self._champ_holdout_path = self.state_dir / "champion_holdout_score.json"
+
+    def _reset_ace_hint(self) -> None:
+        self._ace_hint = _AceHint()
+
+    def _ace_view(self) -> GeneratorView:
+        if not self.ace.enabled:
+            return GeneratorView("", None)
+        return self.ace.generator_context()
+
+    def _remember_improver(
+        self,
+        result: ImproveResult,
+        *,
+        label: str = "",
+        evidence_refs: list[str] | None = None,
+    ) -> None:
+        if result.summary:
+            self._ace_hint.summary = result.summary
+        if label:
+            self._ace_hint.label = label
+        self._ace_hint.feedback = collect_feedback(result)
+        if evidence_refs is not None:
+            self._ace_hint.evidence_refs = list(evidence_refs)
+
+    def _ace_observe(self, evidence: RoundEvidence, feedback: list[BulletFeedback] | None = None) -> None:
+        if not self.ace.enabled:
+            return
+        try:
+            self.ace.ingest(evidence, feedback or [])
+        except Exception:
+            return
+
+    def _ace_record(
+        self,
+        round_id: str,
+        gate: GateDecision,
+        scores: dict[str, dict[str, float]],
+        tracer: RoundTracer,
+    ) -> None:
+        if not self.ace.enabled or gate.decision == "baseline":
+            return
+        hint = self._ace_hint
+        primary = self.adapter.score.primary
+        dev_scores = scores.get("dev") or {}
+        ho_scores = scores.get("holdout") or {}
+        evidence = RoundEvidence(
+            round_id=round_id,
+            decision=gate.decision,
+            reason=gate.reason,
+            gate_stage=hint.gate_stage or stage_for_decision(gate.decision, gate.reason),
+            summary=hint.summary or gate.reason,
+            delta=gate.delta,
+            files=tuple(hint.files),
+            evidence_refs=tuple(hint.evidence_refs),
+            candidate_label=hint.label,
+            dev_score=dev_scores.get(primary) if isinstance(dev_scores, dict) else None,
+            holdout_score=ho_scores.get(primary) if isinstance(ho_scores, dict) else None,
+            algo=self.evolve.algo,
+        )
+        try:
+            self.ace.ingest(evidence, list(hint.feedback))
+        except Exception as exc:
+            tracer.emit("ace", "ingest_failed", error=str(exc)[:300])
 
     @contextlib.contextmanager
     def _round_security_proxy(self, round_id: str) -> Iterator[PolicyProxyServer]:
@@ -227,6 +312,7 @@ class Scheduler:
         t0 = time.monotonic()
         trace_rel = f"runs/{round_id}/trace.jsonl"
         tracer = RoundTracer(self.state_dir / trace_rel)
+        self._reset_ace_hint()
         seed_sha = self.repo.resolve_ref("seed")
 
         # Stage 1: select
@@ -260,6 +346,7 @@ class Scheduler:
                 evidence_path.write_text(evidence.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
                 dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
+                ace_view = self._ace_view()
                 ctx = ImproveContext(
                     round_id=round_id,
                     worktree=wt,
@@ -267,8 +354,12 @@ class Scheduler:
                     evidence_path=evidence_path,
                     dev_data_path=dev_data_path if dev_data_path.exists() else None,
                     timeout_s=self.evolve.improver.timeout,
+                    experience_path=ace_view.path,
+                    playbook_text=ace_view.text or None,
+                    playbook_path=ace_view.path,
                 )
                 imp_res = self.improver.improve(ctx)
+                self._remember_improver(imp_res, evidence_refs=[str(evidence_path)])
                 improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
                 cost_usd = imp_res.usd
                 cost_tokens = imp_res.tokens
@@ -302,6 +393,7 @@ class Scheduler:
                 diff_check = self.repo.validate_mutable_diff(
                     wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
                 )
+                self._ace_hint.files = list(diff_check.files)
                 tracer.emit("validate", "checked", ok=diff_check.ok, files=diff_check.files, violations=diff_check.violations)
 
                 if not diff_check.files:
@@ -465,6 +557,7 @@ class Scheduler:
         if mark_done:
             self.ledger.mark_checkpoint_done(round_id)
         tracer.emit("record_promote", "recorded", decision=gate.decision, reason=gate.reason)
+        self._ace_record(round_id, gate, scores, tracer)
         return record
 
     def _execute_harness2_round(self, round_id: str) -> LedgerRecord:
@@ -472,6 +565,7 @@ class Scheduler:
         t0 = time.monotonic()
         trace_rel = f"runs/{round_id}/trace.jsonl"
         tracer = RoundTracer(self.state_dir / trace_rel)
+        self._reset_ace_hint()
         seed_sha = self.repo.resolve_ref("seed")
 
         records = self.ledger.list_records()
@@ -498,6 +592,8 @@ class Scheduler:
 
         dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
         dev_ref = dev_data_path if dev_data_path.exists() else None
+        ace_view = self._ace_view()
+        playbook_text = ace_view.text or None
         k = self.evolve.budget.candidates_per_round
         perspectives = self.evolve.harness2.perspectives or ["general_improvement"]
 
@@ -536,6 +632,7 @@ class Scheduler:
                         evidence_path=evidence_path,
                         experience_path=exp_store.path if exp_store.path.is_file() else None,
                         dev_data_path=dev_ref,
+                        playbook_text=playbook_text,
                     )
                     ctx = ImproveContext(
                         round_id=round_id,
@@ -547,8 +644,11 @@ class Scheduler:
                         prompt_override=prompt,
                         experience_path=exp_store.path if exp_store.path.is_file() else None,
                         candidate_label=label,
+                        playbook_text=playbook_text,
+                        playbook_path=ace_view.path,
                     )
                     imp_res = self.improver.improve(ctx)
+                    probe_feedback = collect_feedback(imp_res)
                     info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
                     with trace_lock:
                         tracer.emit("propose", "completed", label=label, perspective=perspective, status=imp_res.status, summary=imp_res.summary)
@@ -558,6 +658,20 @@ class Scheduler:
                         return idx, None, info, imp_res.usd, imp_res.tokens, True, f"network policy violation: {reasons}"
 
                     if imp_res.status != "ok":
+                        decision = "timeout" if imp_res.status == "timeout" else "no_change"
+                        self._ace_observe(
+                            RoundEvidence(
+                                round_id=round_id,
+                                decision=decision,
+                                reason=imp_res.summary,
+                                gate_stage=stage_for_decision(decision, imp_res.summary),
+                                summary=imp_res.summary,
+                                evidence_refs=(str(evidence_path),),
+                                candidate_label=label,
+                                algo=self.evolve.algo,
+                            ),
+                            probe_feedback,
+                        )
                         return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     with git_lock:
@@ -567,12 +681,42 @@ class Scheduler:
                     if not diff_check.ok or not diff_check.files:
                         with trace_lock:
                             tracer.emit("validate", "probe_rejected", label=label, ok=diff_check.ok, violations=diff_check.violations)
+                        decision = "no_change" if not diff_check.files else "out_of_scope"
+                        reason = "empty patch" if not diff_check.files else "; ".join(diff_check.violations)
+                        self._ace_observe(
+                            RoundEvidence(
+                                round_id=round_id,
+                                decision=decision,
+                                reason=reason,
+                                gate_stage=stage_for_decision(decision, reason),
+                                summary=imp_res.summary,
+                                files=tuple(diff_check.files),
+                                evidence_refs=(str(evidence_path),),
+                                candidate_label=label,
+                                algo=self.evolve.algo,
+                            ),
+                            probe_feedback,
+                        )
                         return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     guard_res = scan_worktree_diff(wt, diff_check.files, self.security.diff_guard)
                     if not guard_res.ok:
                         with trace_lock:
                             tracer.emit("security", "probe_diff_guard_violation", label=label, violations=guard_res.violations)
+                        self._ace_observe(
+                            RoundEvidence(
+                                round_id=round_id,
+                                decision="cheat_detected",
+                                reason="; ".join(guard_res.violations),
+                                gate_stage="security",
+                                summary=imp_res.summary,
+                                files=tuple(diff_check.files),
+                                evidence_refs=(str(evidence_path),),
+                                candidate_label=label,
+                                algo=self.evolve.algo,
+                            ),
+                            probe_feedback,
+                        )
                         return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     with git_lock:
@@ -585,6 +729,20 @@ class Scheduler:
                     if not build_res.ok:
                         with trace_lock:
                             tracer.emit("build", "probe_failed", label=label, exit_code=build_res.exit_code)
+                        self._ace_observe(
+                            RoundEvidence(
+                                round_id=round_id,
+                                decision="build_failed",
+                                reason=f"build exit_code={build_res.exit_code}",
+                                gate_stage="build",
+                                summary=imp_res.summary,
+                                files=tuple(diff_check.files),
+                                evidence_refs=(str(evidence_path),),
+                                candidate_label=label,
+                                algo=self.evolve.algo,
+                            ),
+                            probe_feedback,
+                        )
                         return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     dev_res = self.runner.run_eval(
@@ -596,6 +754,20 @@ class Scheduler:
                     if not dev_res.ok or dev_res.report is None:
                         with trace_lock:
                             tracer.emit("probe", "eval_invalid", label=label, reason=dev_res.reason)
+                        self._ace_observe(
+                            RoundEvidence(
+                                round_id=round_id,
+                                decision="eval_invalid",
+                                reason=dev_res.reason,
+                                gate_stage="evaluate",
+                                summary=imp_res.summary,
+                                files=tuple(diff_check.files),
+                                evidence_refs=(str(evidence_path),),
+                                candidate_label=label,
+                                algo=self.evolve.algo,
+                            ),
+                            probe_feedback,
+                        )
                         return idx, None, info, imp_res.usd, imp_res.tokens, False, ""
 
                     with git_lock:
@@ -611,6 +783,7 @@ class Scheduler:
                         probe_traces=dev_res.probe_traces,
                         build_dir=build_res.build_dir,
                         image_digest=dev_res.image_digest,
+                        bullet_feedback=tuple((item.bullet_id, item.tag) for item in probe_feedback),
                     )
                     with trace_lock:
                         tracer.emit("probe", "scored", label=label, dev_score=dev_res.report.scores[primary])
@@ -677,6 +850,7 @@ class Scheduler:
                         mutable_paths=list(self.adapter.mutable),
                         compose_evidence_path=compose_ev_path,
                         experience_path=exp_store.path if exp_store.path.is_file() else None,
+                        playbook_text=playbook_text,
                     )
                     comp_ctx = ImproveContext(
                         round_id=round_id,
@@ -688,6 +862,8 @@ class Scheduler:
                         prompt_override=comp_prompt,
                         experience_path=exp_store.path if exp_store.path.is_file() else None,
                         candidate_label="composed",
+                        playbook_text=playbook_text,
+                        playbook_path=ace_view.path,
                     )
                     comp_res = self.improver.improve(comp_ctx)
                     if comp_res.usd is not None:
@@ -730,9 +906,40 @@ class Scheduler:
                                             probe_traces=comp_eval.probe_traces,
                                             build_dir=comp_build.build_dir,
                                             image_digest=comp_eval.image_digest,
+                                            bullet_feedback=tuple((item.bullet_id, item.tag) for item in collect_feedback(comp_res)),
                                         )
                                     else:
                                         tracer.emit("compose", "monotonic_fallback", fallback_to=best_probe.label)
+
+                for probe in probes:
+                    if probe.sha == selected.sha:
+                        continue
+                    probe_score = probe.dev_report.scores[primary]
+                    section = "domain_insight" if probe_score >= champ_dev.scores[primary] else "failure_mode"
+                    self._ace_observe(
+                        RoundEvidence(
+                            round_id=round_id,
+                            decision="discarded",
+                            reason=f"not selected; dev={probe_score:.4f}",
+                            gate_stage="probe",
+                            summary=f"Discarded probe {probe.label} ({probe.perspective}): {probe.summary}",
+                            delta=probe_score - champ_dev.scores[primary],
+                            candidate_label=probe.label,
+                            section_hint=section,
+                            polarity_hint="failure",
+                            dev_score=probe_score,
+                            algo=self.evolve.algo,
+                            evidence_refs=(str(evidence_path),),
+                        )
+                    )
+                self._ace_hint.summary = selected.summary
+                self._ace_hint.label = selected.label
+                self._ace_hint.evidence_refs = [str(evidence_path)]
+                self._ace_hint.feedback = [
+                    BulletFeedback(bullet_id=bullet_id, tag="helpful" if tag == "helpful" else "harmful")
+                    for bullet_id, tag in selected.bullet_feedback
+                    if tag in ("helpful", "harmful")
+                ]
 
                 # Stage 6: dev gate
                 self.ledger.save_checkpoint(round_id, "gate", parent_ref=parent_sha, candidate_sha=selected.sha)
@@ -818,6 +1025,7 @@ class Scheduler:
         t0 = time.monotonic()
         trace_rel = f"runs/{round_id}/trace.jsonl"
         tracer = RoundTracer(self.state_dir / trace_rel)
+        self._reset_ace_hint()
         seed_sha = self.repo.resolve_ref("seed")
 
         champ_dev, champ_holdout = self._load_champion_scores()
@@ -879,6 +1087,8 @@ class Scheduler:
 
                 minibatch_ids: list[str] = []
                 parent_dev_report = champ_dev
+                ace_view = self._ace_view()
+                playbook_text = ace_view.text or None
                 if mode == "crossover" and parent_a is not None and parent_b is not None:
                     diff_proc = subprocess.run(
                         ["git", "--git-dir", str(self.repo.git_dir), "diff", parent_a.sha, parent_b.sha],
@@ -899,6 +1109,7 @@ class Scheduler:
                         parent_b=parent_b,
                         mutable_paths=list(self.adapter.mutable),
                         crossover_evidence_path=ev_path,
+                        playbook_text=playbook_text,
                     )
                 else:
                     parent_dev_file = self.state_dir / "runs" / parent.round_id / "out_dev" / "score.json"
@@ -923,6 +1134,7 @@ class Scheduler:
                         evidence_path=ev_path,
                         dev_data_path=dev_ref,
                         experience_path=exp_store.path if exp_store.path.is_file() else None,
+                        playbook_text=playbook_text,
                     )
 
                 ctx = ImproveContext(
@@ -935,8 +1147,11 @@ class Scheduler:
                     prompt_override=prompt,
                     experience_path=exp_store.path if exp_store.path.is_file() else None,
                     candidate_label=mode,
+                    playbook_text=playbook_text,
+                    playbook_path=ace_view.path,
                 )
                 imp_res = self.improver.improve(ctx)
+                self._remember_improver(imp_res, label=mode, evidence_refs=[str(ev_path)])
                 improver_info = ImproverInfo(agent=imp_res.agent, version=imp_res.version)
                 cost_usd = imp_res.usd
                 cost_tokens = imp_res.tokens
@@ -963,6 +1178,7 @@ class Scheduler:
                 diff_check = self.repo.validate_mutable_diff(
                     wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent.sha
                 )
+                self._ace_hint.files = list(diff_check.files)
                 if not diff_check.files:
                     return self._finalize(
                         round_id, parent.round_id, diff_summary, {},
@@ -1033,6 +1249,7 @@ class Scheduler:
                     tracer.emit("gepa", "minibatch_screened", cand=cand_mb_score, parent=parent_mb_avg, size=len(minibatch_ids))
                     if cand_mb_score <= parent_mb_avg:
                         self.repo.tag_round(round_id, cand_sha)
+                        self._ace_hint.gate_stage = "minibatch"
                         return self._finalize(
                             round_id, parent.round_id, diff_summary, {"dev_minibatch": mb_res.report.scores},
                             GateDecision(
