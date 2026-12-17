@@ -45,6 +45,7 @@ from rsi.contract import (
 )
 from rsi.evaluate import build_evidence_bundle
 from rsi.gate import evaluate_dev_gate, evaluate_holdout_gate
+from rsi.hitl import InterventionStore
 from rsi.improver import ImproveContext, ImproveResult, Improver, load_improver
 from rsi.memory import (
     AceMemory,
@@ -55,7 +56,7 @@ from rsi.memory import (
     stage_for_decision,
 )
 from rsi.ledger import LedgerStore, RoundTracer
-from rsi.runner import create_runner
+from rsi.runner import CachedRunner, create_runner
 from rsi.security import PolicyProxyServer, merge_security_policies, scan_worktree_diff
 from rsi.versions import ArtifactRepo
 
@@ -94,9 +95,16 @@ class Scheduler:
         self.artifact_source = (self.adapter_dir / self.adapter.artifact.root).resolve()
         self.repo = ArtifactRepo(state_dir=self.state_dir, artifact_source=self.artifact_source)
         self.ledger = LedgerStore(state_dir=self.state_dir)
-        self.runner = runner if runner is not None else create_runner(self.adapter, self.state_dir)
+        base_runner = runner if runner is not None else create_runner(self.adapter, self.state_dir)
+        self.runner = (
+            CachedRunner(base_runner, self.state_dir)
+            if (runner is None and self.evolve.budget.eval_cache)
+            else base_runner
+        )
         self.improver = improver if improver is not None else load_improver(self.evolve)
         self.algo = load_algo(self.evolve.algo)
+        self.interventions = InterventionStore(self.state_dir)
+        self.last_stop_reason: str = "completed"
         self.ace = AceMemory(self.state_dir, self.evolve.memory.ace, reflector=ace_reflector)
         self._ace_hint = _AceHint()
 
@@ -276,6 +284,13 @@ class Scheduler:
             )
             self.ledger.record_round(record)
             self._save_champion_scores(dev_res.report, holdout_res.report)
+            # Preserve immutable baseline score snapshots for case-level regression reports
+            for p, rep in (
+                (self.state_dir / "seed_dev_score.json", dev_res.report),
+                (self.state_dir / "seed_holdout_score.json", holdout_res.report),
+            ):
+                if not p.exists():
+                    p.write_text(rep.model_dump_json(indent=2) + "\n", encoding="utf-8")
             self.repo.set_champion(seed_sha)
             self.ledger.mark_checkpoint_done(round_id)
             tracer.emit("record_promote", "baseline_recorded", scores=record.scores)
@@ -294,13 +309,26 @@ class Scheduler:
 
         target_rounds = rounds if rounds is not None else self.evolve.budget.rounds
         resumed_round_id = self._recover_if_needed()
+        run_t0 = time.monotonic()
+        self.last_stop_reason = "rounds_reached"
 
         produced: list[LedgerRecord] = []
         while True:
             non_baseline = [r for r in self.ledger.list_records() if r.round != "seed"]
             if len(non_baseline) >= target_rounds:
+                self.last_stop_reason = "rounds_reached"
                 break
             if self.evolve.budget.max_cost_usd > 0 and self.ledger.total_cost_usd() >= self.evolve.budget.max_cost_usd:
+                self.last_stop_reason = "budget_cost_exceeded"
+                break
+            if self.evolve.budget.max_tokens is not None and self.ledger.total_tokens() >= self.evolve.budget.max_tokens:
+                self.last_stop_reason = "budget_tokens_exceeded"
+                break
+            if (
+                self.evolve.budget.max_wall_seconds is not None
+                and (time.monotonic() - run_t0) >= self.evolve.budget.max_wall_seconds
+            ):
+                self.last_stop_reason = "budget_wall_time_exceeded"
                 break
 
             round_id = resumed_round_id or self.ledger.next_round_id()
@@ -358,13 +386,16 @@ class Scheduler:
 
                 dev_data_path = (self.adapter_dir / self.adapter.splits.dev).resolve()
                 ace_view = self._ace_view()
+                effective_mutable = self.interventions.effective_mutable(list(self.adapter.mutable))
+                hitl_block = self.interventions.render_prompt_block()
                 ctx = ImproveContext(
                     round_id=round_id,
                     worktree=wt,
-                    mutable_paths=list(self.adapter.mutable),
+                    mutable_paths=effective_mutable,
                     evidence_path=evidence_path,
                     dev_data_path=dev_data_path if dev_data_path.exists() else None,
                     timeout_s=self.evolve.improver.timeout,
+                    prompt_override=hitl_block or None,
                     experience_path=ace_view.path,
                     playbook_text=ace_view.text or None,
                     playbook_path=ace_view.path,
@@ -399,10 +430,10 @@ class Scheduler:
                         improver_info, cost_usd, cost_tokens, time.monotonic() - t0, eval_digest, trace_rel, tracer,
                     )
 
-                # Stage 3: validate (mutable boundary + static anti-cheat diff_guard)
+                # Stage 3: validate (mutable boundary + HITL locks + static anti-cheat diff_guard)
                 self.ledger.save_checkpoint(round_id, "validate", parent_ref=parent_sha)
                 diff_check = self.repo.validate_mutable_diff(
-                    wt, self.adapter.artifact.root, self.adapter.mutable, parent_ref=parent_sha
+                    wt, self.adapter.artifact.root, effective_mutable, parent_ref=parent_sha
                 )
                 self._ace_hint.files = list(diff_check.files)
                 tracer.emit("validate", "checked", ok=diff_check.ok, files=diff_check.files, violations=diff_check.violations)

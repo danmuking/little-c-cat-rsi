@@ -9,7 +9,10 @@ import typer
 import yaml
 
 from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve, load_security_policy
+from rsi.deliver import export_deliverable
+from rsi.hitl import InterventionStore
 from rsi.ledger import LedgerStore
+from rsi.onboard import onboard_from_badcases
 from rsi.roles import Overseer
 from rsi.scheduler import Scheduler
 from rsi.versions import ArtifactRepo
@@ -286,3 +289,80 @@ def serve_cmd(
 
     api_app = create_dashboard_app(adapter, state_dir=state_dir)
     uvicorn.run(api_app, host=host, port=port)
+
+
+@app.command("onboard")
+def onboard_cmd(
+    source: Path = typer.Option(..., "--source", help="Path to business badcase CSV, JSONL, or JSON file"),
+    out: Path = typer.Option(..., "--out", help="Output directory for the generated adapter"),
+    name: Optional[str] = typer.Option(None, "--name", help="Optional adapter name"),
+    scorer: str = typer.Option("exact_match", "--scorer", help="Built-in scorer: exact_match|contains|token_f1|json_schema|regex|unit_test|llm_judge"),
+    algo: str = typer.Option("hyperband", "--algo", help="Evolution algorithm: hyperband|successive_halving|map_elites|gepa|harness2|hill_climb"),
+    artifact_kind: str = typer.Option("code", "--artifact-kind", help="Starter artifact kind: code|prompt"),
+    redact_pii: bool = typer.Option(True, "--redact-pii/--no-redact-pii", help="Automatically redact business PII from imported logs"),
+    seed: int = typer.Option(42, "--seed", help="Random seed for stratified train/dev/holdout split"),
+) -> None:
+    """One-command business onboarding from raw badcase CSV/JSONL with PII redaction and stratified splits."""
+    summary = onboard_from_badcases(
+        source_path=source,
+        out_dir=out,
+        adapter_name=name,
+        scorer_kind=scorer,
+        algo=algo,
+        artifact_kind=artifact_kind,
+        redact_pii=redact_pii,
+        seed=seed,
+    )
+    typer.echo(
+        f"onboarded {summary.adapter_name} at {summary.adapter_dir} "
+        f"(total={summary.total_cases}, train={summary.train_count}, dev={summary.dev_count}, holdout={summary.holdout_count}, "
+        f"scorer={summary.scorer_kind}, pii_redacted={sum(summary.pii_redactions.values())})"
+    )
+
+
+@app.command("export")
+def export_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    out: Path = typer.Option(..., "--out", help="Output directory for rollout bundle (artifact/, patch, regression report, PR description)"),
+    round_id: Optional[str] = typer.Option(None, "--round", help="Specific round to export (defaults to current champion)"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Export rollout-ready deliverable bundle: artifact snapshot, candidate.patch, REGRESSION_REPORT.md, PR_DESCRIPTION.md, manifest.json."""
+    res = export_deliverable(adapter, out, state_dir=state_dir, round_id=round_id)
+    typer.echo(
+        f"exported {res.round_id} ({res.sha[:7]}) -> {res.out_dir} "
+        f"[patch={res.patch_path.name}, pr={res.pr_description_path.name}, manifest={res.manifest_path.name}]"
+    )
+
+
+@app.command("intervene")
+def intervene_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    lock: Optional[str] = typer.Option(None, "--lock", help="Lock a mutable file/path so Improver cannot touch it"),
+    unlock: Optional[str] = typer.Option(None, "--unlock", help="Unlock a previously locked file/path"),
+    add_rule: Optional[str] = typer.Option(None, "--add-rule", help="Add a mandatory business rule injected into Improver prompts"),
+    veto: Optional[str] = typer.Option(None, "--veto", help="Manually veto a round and roll back champion if needed"),
+    reason: str = typer.Option("manual human veto", "--reason", help="Reason for vetoing the round"),
+) -> None:
+    """Human-in-the-Loop controls: lock files, inject business rules, or veto a round."""
+    ad = load_adapter(adapter / "adapter.yaml")
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    store = InterventionStore(st)
+    if lock:
+        data = store.lock_path(lock)
+        typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    if unlock:
+        data = store.unlock_path(unlock)
+        typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    if add_rule:
+        data = store.add_rule(add_rule)
+        typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    if veto:
+        res = store.veto_round(veto, reason, artifact_source=(adapter / ad.artifact.root).resolve())
+        typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    typer.echo(json.dumps(store.load(), indent=2, ensure_ascii=False))

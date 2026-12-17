@@ -11,10 +11,27 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from rsi.contract import ScoreReportModel, load_adapter
+from rsi.deliver import compare_score_reports, get_round_diff
+from rsi.hitl import InterventionStore
 from rsi.ledger import LedgerStore
 from rsi.roles import Overseer
+
+
+class _LockPayload(BaseModel):
+    path: str
+    action: str = "lock"
+
+
+class _RulePayload(BaseModel):
+    text: str
+
+
+class _VetoPayload(BaseModel):
+    round_id: str
+    reason: str = "manual human veto"
 
 
 def _load_trace(state_dir: Path, trace_rel: str) -> list[dict[str, Any]]:
@@ -51,7 +68,7 @@ def create_dashboard_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["*"],
     )
 
@@ -64,7 +81,8 @@ def create_dashboard_app(
     def api_overview() -> dict[str, Any]:
         store, records = _get_records()
         non_base = [r for r in records if r.round != "seed"]
-        champ_round, champ_sha = store.replay_champion()
+        hitl = InterventionStore(st)
+        champ_round, champ_sha = store.replay_champion(vetoed_rounds=hitl.vetoed_round_ids())
         champ_rec = next((r for r in reversed(records) if r.round == champ_round), None)
 
         dev_score = champ_rec.scores.get("dev", {}).get(primary) if champ_rec else None
@@ -112,11 +130,73 @@ def create_dashboard_app(
         rec = store.get_record(round_id)
         if rec is None:
             raise HTTPException(status_code=404, detail=f"round {round_id} not found")
+        diff_text = get_round_diff(st, rec.parent or "seed", rec.diff.sha) if rec.diff.sha else ""
         return {
             "primary_metric": primary,
             "record": rec.model_dump(),
             "trace": _load_trace(st, rec.trace),
+            "diff_text": diff_text,
         }
+
+    @app.get("/api/regression")
+    def api_regression() -> dict[str, Any]:
+        seed_dev_p = st / "seed_dev_score.json"
+        champ_dev_p = st / "champion_dev_score.json"
+        if not seed_dev_p.is_file() or not champ_dev_p.is_file():
+            return {"primary_metric": primary, "dev": None, "holdout": None}
+        seed_dev = ScoreReportModel.model_validate_json(seed_dev_p.read_text(encoding="utf-8"))
+        champ_dev = ScoreReportModel.model_validate_json(champ_dev_p.read_text(encoding="utf-8"))
+        dev_reg = compare_score_reports(seed_dev, champ_dev, primary=primary).to_dict()
+
+        ho_reg = None
+        seed_ho_p = st / "seed_holdout_score.json"
+        champ_ho_p = st / "champion_holdout_score.json"
+        if seed_ho_p.is_file() and champ_ho_p.is_file():
+            seed_ho = ScoreReportModel.model_validate_json(seed_ho_p.read_text(encoding="utf-8"))
+            champ_ho = ScoreReportModel.model_validate_json(champ_ho_p.read_text(encoding="utf-8"))
+            ho_reg = compare_score_reports(seed_ho, champ_ho, primary=primary).to_dict()
+        return {"primary_metric": primary, "dev": dev_reg, "holdout": ho_reg}
+
+    @app.get("/api/interventions")
+    def api_get_interventions() -> dict[str, Any]:
+        hitl = InterventionStore(st)
+        data = hitl.load()
+        data["mutable_paths"] = list(adapter.mutable)
+        return data
+
+    @app.post("/api/interventions/locks")
+    def api_toggle_lock(body: _LockPayload) -> dict[str, Any]:
+        hitl = InterventionStore(st)
+        data = hitl.unlock_path(body.path) if body.action == "unlock" else hitl.lock_path(body.path)
+        data["mutable_paths"] = list(adapter.mutable)
+        return data
+
+    @app.post("/api/interventions/rules")
+    def api_add_rule(body: _RulePayload) -> dict[str, Any]:
+        if not body.text.strip():
+            raise HTTPException(status_code=400, detail="rule text cannot be empty")
+        hitl = InterventionStore(st)
+        data = hitl.add_rule(body.text)
+        data["mutable_paths"] = list(adapter.mutable)
+        return data
+
+    @app.delete("/api/interventions/rules/{rule_id}")
+    def api_delete_rule(rule_id: str) -> dict[str, Any]:
+        hitl = InterventionStore(st)
+        data = hitl.remove_rule(rule_id)
+        data["mutable_paths"] = list(adapter.mutable)
+        return data
+
+    @app.post("/api/interventions/veto")
+    def api_veto_round(body: _VetoPayload) -> dict[str, Any]:
+        hitl = InterventionStore(st)
+        res = hitl.veto_round(
+            body.round_id,
+            body.reason,
+            artifact_source=(ad_dir / adapter.artifact.root).resolve(),
+        )
+        res["interventions"]["mutable_paths"] = list(adapter.mutable)
+        return res
 
     @app.get("/api/trends")
     def api_trends() -> dict[str, Any]:

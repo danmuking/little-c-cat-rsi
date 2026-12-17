@@ -5,17 +5,22 @@ import type { RoundDetailPayload } from "../types";
 interface Props {
   detail: RoundDetailPayload | null;
   loading: boolean;
+  vetoedReason?: string;
+  onVetoRound?: (roundId: string, reason: string) => void;
   onClose: () => void;
 }
 
-export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
-  const [rawMode, setRawMode] = useState(false);
+export const RoundDrawer: React.FC<Props> = ({ detail, loading, vetoedReason, onVetoRound, onClose }) => {
+  const [viewTab, setViewTab] = useState<"timeline" | "diff" | "raw">("timeline");
   const [copied, setCopied] = useState(false);
+  const [vetoOpen, setVetoOpen] = useState(false);
+  const [vetoText, setVetoText] = useState("");
 
   if (!detail && !loading) return null;
 
   const rec = detail?.record;
   const primary = detail?.primary_metric ?? "score";
+  const diffLines = (detail?.diff_text || "").split("\n");
 
   const copyPayload = (text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -23,17 +28,25 @@ export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
     setTimeout(() => setCopied(false), 1400);
   };
 
+  const submitVeto = () => {
+    if (!rec || !onVetoRound) return;
+    onVetoRound(rec.round, vetoText.trim() || "人工复核否决");
+    setVetoText("");
+    setVetoOpen(false);
+  };
+
   return (
     <div className="drawer-mask" onClick={onClose} role="dialog" aria-modal="true">
       <div className="drawer-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-header">
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <strong className="mono" style={{ fontSize: 16 }}>
                 {rec?.round ?? "读取中"}
               </strong>
               {rec && <span className={`pill ${rec.gate.decision} mono`}>{rec.gate.decision}</span>}
               {rec && <span className="pill algo mono">{rec.algo}</span>}
+              {vetoedReason && <span className="pill critical">已人工否决</span>}
             </div>
             {rec && (
               <div className="mono" style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 3 }}>
@@ -41,10 +54,17 @@ export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
               </div>
             )}
           </div>
-          <button className="ctrl-btn" onClick={onClose} title="关闭 (Esc)">
-            <IconClose size={15} />
-            关闭
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {rec && rec.round !== "seed" && !vetoedReason && onVetoRound && (
+              <button className="ctrl-btn" style={{ color: "var(--signal-fault)" }} onClick={() => setVetoOpen((v) => !v)}>
+                否决此轮
+              </button>
+            )}
+            <button className="ctrl-btn" onClick={onClose} title="关闭 (Esc)">
+              <IconClose size={15} />
+              关闭
+            </button>
+          </div>
         </div>
 
         <div className="drawer-content">
@@ -52,6 +72,31 @@ export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
             <div style={{ color: "var(--ink-muted)", padding: 16 }}>正在加载该轮执行轨迹</div>
           ) : (
             <>
+              {vetoOpen && (
+                <div className="directive-row critical">
+                  <strong style={{ fontSize: 13 }}>人工否决 {rec.round}（若为当前冠军将自动回滚）</strong>
+                  <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                    <input
+                      className="search-input"
+                      style={{ paddingLeft: 10 }}
+                      placeholder="填写否决原因（将写入 EXPERIENCE.md 避免 AI 重复）"
+                      value={vetoText}
+                      onChange={(e) => setVetoText(e.target.value)}
+                    />
+                    <button className="ctrl-btn" style={{ borderColor: "var(--signal-fault)", color: "var(--signal-fault)" }} onClick={submitVeto}>
+                      确认否决
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {vetoedReason && (
+                <div className="directive-row critical">
+                  <strong style={{ fontSize: 12.5 }}>人工否决原因</strong>
+                  <div style={{ fontSize: 13 }}>{vetoedReason}</div>
+                </div>
+              )}
+
               <div className="telemetry-strip" style={{ gridTemplateColumns: "1fr 1fr", marginBottom: 0 }}>
                 <div className="telemetry-cell">
                   <span className="cell-label">dev 与 holdout 得分</span>
@@ -82,23 +127,31 @@ export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
 
               <div>
                 <div className="panel-head" style={{ marginBottom: 10 }}>
-                  <h3 className="panel-title">执行轨迹（{detail.trace.length} 条事件）</h3>
+                  <h3 className="panel-title">执行诊断</h3>
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
-                      className={`filter-chip ${!rawMode ? "is-active" : ""}`}
-                      onClick={() => setRawMode(false)}
+                      className={`filter-chip ${viewTab === "timeline" ? "is-active" : ""}`}
+                      onClick={() => setViewTab("timeline")}
                     >
-                      时间轴
+                      时间轴 ({detail.trace.length})
                     </button>
                     <button
-                      className={`filter-chip ${rawMode ? "is-active" : ""}`}
-                      onClick={() => setRawMode(true)}
+                      className={`filter-chip ${viewTab === "diff" ? "is-active" : ""}`}
+                      onClick={() => setViewTab("diff")}
+                    >
+                      代码改动 Diff
+                    </button>
+                    <button
+                      className={`filter-chip ${viewTab === "raw" ? "is-active" : ""}`}
+                      onClick={() => setViewTab("raw")}
                     >
                       原始 JSON
                     </button>
                     <button
                       className="ctrl-btn"
-                      onClick={() => copyPayload(JSON.stringify(detail.trace, null, 2))}
+                      onClick={() =>
+                        copyPayload(viewTab === "diff" ? detail.diff_text || "" : JSON.stringify(detail.trace, null, 2))
+                      }
                     >
                       <IconCopy size={12} />
                       {copied ? "已复制" : "复制"}
@@ -106,10 +159,32 @@ export const RoundDrawer: React.FC<Props> = ({ detail, loading, onClose }) => {
                   </div>
                 </div>
 
-                {detail.trace.length === 0 ? (
-                  <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>该轮未记录 Trace 事件</div>
-                ) : rawMode ? (
+                {viewTab === "diff" ? (
+                  !detail.diff_text ? (
+                    <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>该轮无代码 diff（基线或空改动）</div>
+                  ) : (
+                    <pre className="json-well mono" style={{ maxHeight: 420 }}>
+                      {diffLines.map((line, i) => {
+                        const color =
+                          line.startsWith("+") && !line.startsWith("+++")
+                            ? "var(--signal-active)"
+                            : line.startsWith("-") && !line.startsWith("---")
+                            ? "var(--signal-fault)"
+                            : line.startsWith("@@")
+                            ? "var(--signal-sealed)"
+                            : undefined;
+                        return (
+                          <div key={i} style={{ color }}>
+                            {line}
+                          </div>
+                        );
+                      })}
+                    </pre>
+                  )
+                ) : viewTab === "raw" ? (
                   <pre className="json-well mono">{JSON.stringify(detail.trace, null, 2)}</pre>
+                ) : detail.trace.length === 0 ? (
+                  <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>该轮未记录 Trace 事件</div>
                 ) : (
                   <div className="trace-list">
                     {detail.trace.map((ev, i) => {

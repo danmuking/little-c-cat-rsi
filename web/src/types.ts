@@ -1,4 +1,4 @@
-export type TabKey = "overview" | "rounds" | "trends" | "slices";
+export type TabKey = "overview" | "rounds" | "trends" | "slices" | "control";
 export type ThemeMode = "dark" | "light";
 
 export interface CheckpointInfo {
@@ -63,6 +63,44 @@ export interface RoundDetailPayload {
   primary_metric: string;
   record: RoundRecord;
   trace: Record<string, unknown>[];
+  diff_text?: string;
+}
+
+export interface CaseDiffItem {
+  case_id: string;
+  group: string;
+  baseline_score: number;
+  candidate_score: number;
+  delta: number;
+  status: "fixed" | "regressed" | "improved" | "degraded" | "unchanged" | string;
+}
+
+export interface RegressionSplitReport {
+  primary_metric: string;
+  split: string;
+  baseline_score: number;
+  candidate_score: number;
+  delta: number;
+  total_cases: number;
+  fixed: number;
+  regressed: number;
+  improved: number;
+  degraded: number;
+  unchanged: number;
+  cases: CaseDiffItem[];
+}
+
+export interface RegressionPayload {
+  primary_metric: string;
+  dev: RegressionSplitReport | null;
+  holdout: RegressionSplitReport | null;
+}
+
+export interface InterventionsPayload {
+  locked_paths: string[];
+  extra_rules: { id: string; text: string; created_at: string }[];
+  vetoed_rounds: Record<string, { reason: string; created_at: string }>;
+  mutable_paths: string[];
 }
 
 export interface TrendPoint {

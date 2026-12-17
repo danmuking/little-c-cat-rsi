@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ControlView } from "./components/ControlView";
 import { EvolutionChronometer } from "./components/EvolutionChronometer";
 import { OverviewView } from "./components/OverviewView";
 import { RoundDrawer } from "./components/RoundDrawer";
@@ -7,7 +8,9 @@ import { SlicesView } from "./components/SlicesView";
 import { TrendsView } from "./components/TrendsView";
 import {
   buildDemoRoundDetail,
+  DEMO_INTERVENTIONS,
   DEMO_OVERVIEW,
+  DEMO_REGRESSION,
   DEMO_ROUNDS,
   DEMO_SLICES,
   DEMO_TRENDS,
@@ -18,6 +21,7 @@ import {
   IconLayers,
   IconMoon,
   IconRefresh,
+  IconShield,
   IconSpark,
   IconSun,
   IconTrend,
@@ -25,7 +29,9 @@ import {
 import {
   PIPELINE_STAGES,
   type CheckpointInfo,
+  type InterventionsPayload,
   type OverviewData,
+  type RegressionPayload,
   type RoundDetailPayload,
   type RoundRecord,
   type SliceGroup,
@@ -39,6 +45,7 @@ const TABS: { key: TabKey; label: string; shortcut: string; Icon: React.FC<{ siz
   { key: "rounds", label: "轮次账本", shortcut: "2", Icon: IconLayers },
   { key: "trends", label: "演化趋势", shortcut: "3", Icon: IconTrend },
   { key: "slices", label: "能力切片", shortcut: "4", Icon: IconGrid },
+  { key: "control", label: "交付与干预", shortcut: "5", Icon: IconShield },
 ];
 
 export default function App() {
@@ -60,6 +67,13 @@ export default function App() {
   const [checkpoints, setCheckpoints] = useState<Record<string, CheckpointInfo>>({});
   const [trends, setTrends] = useState<TrendsData | null>(null);
   const [slices, setSlices] = useState<SliceGroup[]>([]);
+  const [regression, setRegression] = useState<RegressionPayload | null>(null);
+  const [interventions, setInterventions] = useState<InterventionsPayload>({
+    locked_paths: [],
+    extra_rules: [],
+    vetoed_rounds: {},
+    mutable_paths: [],
+  });
 
   const [decisionFilter, setDecisionFilter] = useState<string>("");
   const [drawerDetail, setDrawerDetail] = useState<RoundDetailPayload | null>(null);
@@ -87,13 +101,15 @@ export default function App() {
       setCheckpoints({});
       setTrends(DEMO_TRENDS);
       setSlices(DEMO_SLICES);
+      setRegression(DEMO_REGRESSION);
+      setInterventions((prev) => (prev.mutable_paths.length > 0 ? prev : DEMO_INTERVENTIONS));
       setLastSync(new Date().toLocaleTimeString());
       return;
     }
 
     setRefreshing(true);
     try {
-      const [ov, rd, tr, sl] = await Promise.all([
+      const [ov, rd, tr, sl, reg, hitl] = await Promise.all([
         fetch("/api/overview").then((r) => {
           if (!r.ok) throw new Error("overview failed");
           return r.json();
@@ -101,12 +117,16 @@ export default function App() {
         fetch("/api/rounds").then((r) => r.json()),
         fetch("/api/trends").then((r) => r.json()),
         fetch("/api/slices").then((r) => r.json()),
+        fetch("/api/regression").then((r) => (r.ok ? r.json() : null)),
+        fetch("/api/interventions").then((r) => (r.ok ? r.json() : null)),
       ]);
       setOverview(ov);
       setRounds(rd.records || []);
       setCheckpoints(rd.checkpoints || {});
       setTrends(tr);
       setSlices(sl.groups || []);
+      if (reg) setRegression(reg);
+      if (hitl) setInterventions(hitl);
       setLastSync(new Date().toLocaleTimeString());
     } catch {
       setSseState("offline");
@@ -144,6 +164,7 @@ export default function App() {
       else if (e.key === "2") setTab("rounds");
       else if (e.key === "3") setTab("trends");
       else if (e.key === "4") setTab("slices");
+      else if (e.key === "5") setTab("control");
       else if (e.key === "/") {
         e.preventDefault();
         setTab("rounds");
@@ -175,6 +196,74 @@ export default function App() {
   const handleJumpDecision = (decision: string) => {
     setDecisionFilter(decision);
     setTab("rounds");
+  };
+
+  const handleToggleLock = async (path: string, isLocked: boolean) => {
+    if (demoMode) {
+      setInterventions((prev) => ({
+        ...prev,
+        locked_paths: isLocked
+          ? prev.locked_paths.filter((p) => p !== path)
+          : [...prev.locked_paths, path],
+      }));
+      return;
+    }
+    const res = await fetch("/api/interventions/locks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, action: isLocked ? "unlock" : "lock" }),
+    }).then((r) => r.json());
+    setInterventions(res);
+  };
+
+  const handleAddRule = async (text: string) => {
+    if (demoMode) {
+      setInterventions((prev) => ({
+        ...prev,
+        extra_rules: [
+          ...prev.extra_rules,
+          { id: `rule-${String(prev.extra_rules.length + 1).padStart(3, "0")}`, text, created_at: new Date().toISOString() },
+        ],
+      }));
+      return;
+    }
+    const res = await fetch("/api/interventions/rules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }).then((r) => r.json());
+    setInterventions(res);
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    if (demoMode) {
+      setInterventions((prev) => ({
+        ...prev,
+        extra_rules: prev.extra_rules.filter((r) => r.id !== ruleId),
+      }));
+      return;
+    }
+    const res = await fetch(`/api/interventions/rules/${encodeURIComponent(ruleId)}`, {
+      method: "DELETE",
+    }).then((r) => r.json());
+    setInterventions(res);
+  };
+
+  const handleVetoRound = async (roundId: string, reason: string) => {
+    if (demoMode) {
+      setInterventions((prev) => ({
+        ...prev,
+        vetoed_rounds: { ...prev.vetoed_rounds, [roundId]: { reason, created_at: new Date().toISOString() } },
+      }));
+      return;
+    }
+    const res = await fetch("/api/interventions/veto", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ round_id: roundId, reason }),
+    }).then((r) => r.json());
+    if (res.interventions) setInterventions(res.interventions);
+    loadAll();
   };
 
   const primary = overview?.primary_metric ?? "score";
@@ -282,7 +371,7 @@ export default function App() {
         </nav>
 
         <div className="shortcut-hint">
-          快捷键 <span className="keycap mono">1-4</span> 切换视图，
+          快捷键 <span className="keycap mono">1-5</span> 切换视图，
           <span className="keycap mono">/</span> 搜索轮次，
           <span className="keycap mono">Esc</span> 关闭抽屉
         </div>
@@ -344,9 +433,26 @@ export default function App() {
 
       {tab === "slices" && <SlicesView slices={slices} />}
 
+      {tab === "control" && (
+        <ControlView
+          adapterName={overview?.adapter ?? "adapter"}
+          regression={regression}
+          interventions={interventions}
+          onToggleLock={handleToggleLock}
+          onAddRule={handleAddRule}
+          onDeleteRule={handleDeleteRule}
+        />
+      )}
+
       <RoundDrawer
         detail={drawerDetail}
         loading={drawerLoading}
+        vetoedReason={
+          drawerDetail?.record.round
+            ? interventions.vetoed_rounds[drawerDetail.record.round]?.reason
+            : undefined
+        }
+        onVetoRound={handleVetoRound}
         onClose={() => {
           setDrawerDetail(null);
           setDrawerLoading(false);

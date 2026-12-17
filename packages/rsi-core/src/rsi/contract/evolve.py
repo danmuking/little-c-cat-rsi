@@ -38,6 +38,9 @@ class BudgetSpec(BaseModel):
     rounds: int = Field(default=20, ge=1)
     candidates_per_round: int = Field(default=1, ge=1, le=8)
     max_cost_usd: float = Field(default=100.0, ge=0.0)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_wall_seconds: float | None = Field(default=None, gt=0.0)
+    eval_cache: bool = True
 
 
 class Harness2Spec(BaseModel):
@@ -94,6 +97,19 @@ class GateSpec(BaseModel):
     min_delta: float | None = Field(default=None, ge=0.0)
     no_regression: NoRegressionSpec = Field(default_factory=NoRegressionSpec)
     holdout: HoldoutGateSpec = Field(default_factory=HoldoutGateSpec)
+    constraints: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("constraints")
+    @classmethod
+    def _validate_constraints(cls, v: dict[str, str]) -> dict[str, str]:
+        for metric, expr in v.items():
+            m = _ACCEPT_IF_RE.match(expr)
+            if not m:
+                raise ValueError(f"unsupported or unsafe constraint for {metric!r}: {expr!r}")
+            for grp in (m.group(4), m.group(5)):
+                if grp is not None and not math.isfinite(float(grp)):
+                    raise ValueError(f"non-finite numeric literal in constraint {metric!r}: {expr!r}")
+        return v
 
 
 class SealedSpec(BaseModel):

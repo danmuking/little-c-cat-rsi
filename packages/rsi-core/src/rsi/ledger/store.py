@@ -250,10 +250,14 @@ class LedgerStore:
             row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM ledger").fetchone()
         return float(row["total"]) if row else 0.0
 
-    def replay_champion(self) -> tuple[str | None, str | None]:
-        """Deterministically replay the champion from append-only ledger.jsonl alone."""
+    def total_tokens(self) -> int:
+        return sum(int(r.cost.tokens or 0) for r in self.list_records())
+
+    def replay_champion(self, *, vetoed_rounds: set[str] | None = None) -> tuple[str | None, str | None]:
+        """Deterministically replay the champion from append-only ledger.jsonl alone (skipping vetoed rounds)."""
         if not self.jsonl_path.exists():
             return None, None
+        vetoed = vetoed_rounds or set()
         champ_round: str | None = None
         champ_sha: str | None = None
         for raw in self.jsonl_path.read_text(encoding="utf-8").splitlines():
@@ -261,6 +265,8 @@ class LedgerStore:
             if not stripped:
                 continue
             rec = LedgerRecord.model_validate_json(stripped)
+            if rec.round in vetoed:
+                continue
             if rec.gate.decision in ("baseline", "promote"):
                 champ_round = rec.round
                 champ_sha = rec.diff.sha

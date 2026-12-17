@@ -1,4 +1,12 @@
-import type { OverviewData, RoundDetailPayload, RoundRecord, SliceGroup, TrendsData } from "./types";
+import type {
+  InterventionsPayload,
+  OverviewData,
+  RegressionPayload,
+  RoundDetailPayload,
+  RoundRecord,
+  SliceGroup,
+  TrendsData,
+} from "./types";
 
 export const DEMO_OVERVIEW: OverviewData = {
   adapter: "workbuddy_bench",
@@ -177,10 +185,73 @@ export const DEMO_SLICES: SliceGroup[] = [
   { group: "tool_recovery", score: 0.46, count: 13, failed_cases: 7 },
 ];
 
+export const DEMO_REGRESSION: RegressionPayload = {
+  primary_metric: "pass_rate",
+  dev: {
+    primary_metric: "pass_rate",
+    split: "dev",
+    baseline_score: 0.612,
+    candidate_score: 0.8425,
+    delta: 0.2305,
+    total_cases: 6,
+    fixed: 4,
+    regressed: 0,
+    improved: 1,
+    degraded: 0,
+    unchanged: 1,
+    cases: [
+      { case_id: "wb-001", group: "bash_automation", baseline_score: 0.2, candidate_score: 1.0, delta: 0.8, status: "fixed" },
+      { case_id: "wb-004", group: "json_schema_fix", baseline_score: 0.0, candidate_score: 1.0, delta: 1.0, status: "fixed" },
+      { case_id: "wb-007", group: "sql_repair", baseline_score: 0.35, candidate_score: 0.9, delta: 0.55, status: "fixed" },
+      { case_id: "wb-011", group: "python_refactor", baseline_score: 0.4, candidate_score: 0.92, delta: 0.52, status: "fixed" },
+      { case_id: "wb-015", group: "api_integration", baseline_score: 0.82, candidate_score: 0.94, delta: 0.12, status: "improved" },
+      { case_id: "wb-019", group: "tool_recovery", baseline_score: 0.5, candidate_score: 0.5, delta: 0.0, status: "unchanged" },
+    ],
+  },
+  holdout: {
+    primary_metric: "pass_rate",
+    split: "holdout",
+    baseline_score: 0.595,
+    candidate_score: 0.818,
+    delta: 0.223,
+    total_cases: 2,
+    fixed: 1,
+    regressed: 0,
+    improved: 1,
+    degraded: 0,
+    unchanged: 0,
+    cases: [
+      { case_id: "wb-h1", group: "bash_automation", baseline_score: 0.3, candidate_score: 0.95, delta: 0.65, status: "fixed" },
+      { case_id: "wb-h2", group: "sql_repair", baseline_score: 0.89, candidate_score: 0.92, delta: 0.03, status: "improved" },
+    ],
+  },
+};
+
+export const DEMO_INTERVENTIONS: InterventionsPayload = {
+  locked_paths: ["artifact/safety_guard.py"],
+  extra_rules: [
+    { id: "rule-001", text: "输出 JSON 必须严格保留 order_id 与 amount 字段名", created_at: "2026-12-18T00:10:00Z" },
+    { id: "rule-002", text: "单次推理延迟不得超过 1500ms，禁止无限重试循环", created_at: "2026-12-18T00:14:00Z" },
+  ],
+  vetoed_rounds: {},
+  mutable_paths: ["artifact/SYSTEM.md", "artifact/harness.yaml", "artifact/safety_guard.py"],
+};
+
 export function buildDemoRoundDetail(record: RoundRecord): RoundDetailPayload {
   return {
     primary_metric: "pass_rate",
     record,
+    diff_text: [
+      `diff --git a/SYSTEM.md b/SYSTEM.md`,
+      `--- a/SYSTEM.md`,
+      `+++ b/SYSTEM.md`,
+      `@@ -12,4 +12,8 @@`,
+      ` Always inspect tool output before concluding.`,
+      `-Retry failed commands with default arguments.`,
+      `+When a shell or SQL command fails, parse stderr first and inspect schema/path before retrying.`,
+      `+Validate output JSON schema strictly before returning the final response.`,
+      `+# Round ${record.round} (${record.algo})`,
+    ].join("\n"),
     trace: [
       { stage: "prepare", status: "ok", duration_s: 0.14, parent: record.parent, policy: "strict-merge" },
       { stage: "propose", status: "ok", duration_s: 8.6, algo: record.algo, worktree: `.rsi/worktrees/${record.round}`, files_changed: record.diff.files },
