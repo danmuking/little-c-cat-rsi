@@ -1,147 +1,345 @@
 # little-c-cat-rsi
 
-业务无关、独立立项的 **RSI（Recursive Self-Improvement）控制平面与评测基座**。
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![version 0.1.0](https://img.shields.io/badge/version-0.1.0-555555)](pyproject.toml)
 
-业务方只需交付三样东西：**产物怎么跑**、**可以改哪里（`mutable`）**、**什么算对（评测器与数据切分）**；基座负责版本隔离、容器/外部沙箱执行、强校验打分、晋级门禁、留出防过拟合、运行记录与崩溃续跑。
+Business-agnostic control plane for **recursive self-improvement (RSI)**. An adapter declares how an artifact runs, which files may change, and how a frozen evaluator scores it. The control plane then versions each candidate, runs it in an isolated sandbox, accepts a change only when the dev gate and the holdout gate both pass, and writes a replayable ledger.
 
----
+Version **0.1.0** is declared in [`pyproject.toml`](pyproject.toml) and [`packages/rsi-core/pyproject.toml`](packages/rsi-core/pyproject.toml). Install from a checkout with [uv](https://docs.astral.sh/uv/).
 
-## 核心特性
+## Key features
 
-- **严格 8 阶段循环**：`select → improve → validate → build → evaluate_dev → gate → evaluate_holdout → record_promote`（`holdout` 仅在 `dev` gate 通过后执行，防止留出集泄漏）。
-- **结构级硬隔离（M1）**：
-  - 独立托管 git 仓库（`.rsi/artifact.git`）与候选 `git worktree`，真实 `git diff` / `--ignored` / symlink 逃逸 / 意外 commit 校验。
-  - 冻结 Docker 评测容器强制 `--network none`、`--read-only`、CPU/内存/PID 上限、宿主机 `0600` 分片暂存、容器内 UID 降权至 `nobody (65534)`，`build`/`smoke` 全程无权执行。
-  - 宿主机强制校验退出码、`score.json` schema v1、分值区间、`NaN/Inf` 拦截、重复次数一致、逐条加权汇总重算与 `case_id` 漂移检测。
-- **可插拔改进者（Improver）**：
-  - `mock`：确定性脚本化改进者（零成本 CI 与 M0/M1 验收）。
-  - `antigravity`：对接 Antigravity CLI（`agy -p ... --output-format json`）。
-  - `piagent`：对接 Pi Agent（`@mariozechner/pi-coding-agent`，`pi --mode json`），原生支持任意 **OpenAI 兼容端点**，凭据仅走 `.env` / 环境变量，所有 `trace.jsonl` 自动脱敏。
-- **三种进化算法**：
-  - `hill_climb`：单候选严格提升爬山。
-  - `harness2`（arXiv:2610.14224）：**Task-Level（Propose × K → Probe(dev) → Compose 对比合成 + 单调回退）** + **Harnessing-Level（持久化 `.rsi/EXPERIENCE.md` 跨轮次经验沉淀）**。
-  - `gepa`（Genetic-Pareto Reflective Evolution）：持久化 **Pareto 前沿池（`.rsi/gepa_pool.json`）** + 按领先切片覆盖度加权抽样父代 + **Reflective Minibatch 变异** + **互补前沿 System-Aware Crossover 杂交**（仅当突破全局冠军门禁时才触发 `holdout`）。
-- **ACE 经验记忆**（Agentic Context Engineering, arXiv:2510.04618）：`evolve.yaml` 的 `memory.ace` 打开后，在 `.rsi/ace/playbook.json` 维护带 `id` / 分区 / `helpful` / `harmful` 计数的条目。Generator 读入活跃条目，Reflector 分开记录成功与失败，Curator 只提交增量 delta，由确定性合并写入，避免整本重写。默认 `enabled: false`，旧配置行为不变；`reflector: llm` 且未注入模型时回退到离线提取。
-- **崩溃续跑与确定性重放**：SQLite（WAL）+ 只追加 `ledger.jsonl` 双写，阶段 checkpoint 支持 `SIGKILL` 中断后续跑，`ledger.jsonl` 可确定性重放当前冠军。
+- **Closed loop.** Each round is checkpointed as `select` → `improve` → `validate` → `build` → `evaluate_dev` → `gate` → `evaluate_holdout` → `record_promote`. Holdout evaluation runs only after the dev gate returns `promote`.
+- **Pluggable algorithms.** `hill_climb` (one candidate, strict improvement), `harness2` (propose × K, probe on dev, compose, keep the composed candidate only when its dev score is at least the best probe), and `gepa` (Pareto pool, reflective minibatch mutation, complementary crossover). `algo: custom:package.module.Attr` loads another implementation of the same protocol.
+- **Pluggable improvers.** `mock` (scripted, no model), `antigravity` (`agy -p … --output-format json`), and `piagent` (`pi --mode json` against an OpenAI-compatible endpoint). `piagent` reads credentials from the environment or the first `.env` it finds (`.env` is gitignored). Trace text is redacted.
+- **ACE playbook memory.** Optional `memory.ace` (Agentic Context Engineering, arXiv:2510.04618). When enabled, the improver receives active bullets from `.rsi/ace/playbook.json` (id, section, helpful and harmful counts). After the round, a reflector records success and failure separately, including dev rejects, build and eval failures, and holdout overfit. A curator emits incremental deltas. A deterministic merge applies them, so the playbook is not rewritten as a whole. `enabled` defaults to false, which leaves `.rsi/EXPERIENCE.md` as the only experience file for `harness2` and `gepa`. `reflector: llm` with no configured model uses the offline extractor.
+- **Dev and holdout gates.** Dev promotion requires strict improvement (`min_delta`, default `3 * noise.sigma`) and optional per-case regression tolerance. Holdout uses a constrained `accept_if` expression. `gate.holdout.every` must be `1`. `hill_climb` requires `budget.candidates_per_round: 1`.
+- **Isolation.** Candidates live in git worktrees of `.rsi/artifact.git`. The diff check rejects paths outside `mutable`, unexpected commits, gitignored files, and symlinks that leave the worktree. The Docker runner forces `network: none`, a read-only root, CPU / memory / PID limits, and `no-new-privileges`. Build and smoke run as UID 65534 with all capabilities dropped. Eval containers stage the split at mode `0600`; `rsi_eval.spawn_unprivileged` drops the candidate process to UID 65534.
+- **Host-side score checks.** A non-zero exit or a missing `score.json` fails the round. Schema v1 reports are checked for finite values, declared bounds, repeat counts, weighted-aggregate consistency, and a stable `case_id` fingerprint per split.
+- **Ledger and traces.** SQLite (WAL) plus append-only `.rsi/ledger.jsonl`. `rsi status` and `rsi report` replay the champion from the JSONL. On the next `rsi run`, an unfinished round with no ledger record is cleaned up and executed again under the same round id. A round that already has a record is marked done.
+- **Security policy.** Optional network allow/deny lists and a diff guard. A global policy passed with `--policy` can only be tightened by the adapter. Violations can record `cheat_detected`.
+- **Read-only dashboard.** `rsi serve` exposes a FastAPI + SSE API. `web/` is the React UI.
 
----
+## Architecture
 
-## 目录结构
+```mermaid
+flowchart TD
+  cfg["adapter.yaml + evolve.yaml"] --> sched[Scheduler]
+  sched --> select[select parent]
+  select --> improve[improve in a worktree]
+  improve --> validate[validate diff and policy]
+  validate --> build[build / smoke]
+  build --> dev[evaluate_dev]
+  dev --> gate{dev gate}
+  gate -->|promote| holdout[evaluate_holdout]
+  gate -->|reject or other| record[record_promote]
+  holdout --> hgate{holdout accept_if}
+  hgate -->|promote| champ[move champion tag]
+  hgate -->|overfit| record
+  champ --> record
+  record --> ledger[("ledger.db + ledger.jsonl")]
 
-```text
-little-c-cat-rsi/
-├── packages/
-│   ├── rsi-eval/                 # 零第三方依赖评测 SDK（直接装入业务冻结评测镜像）
-│   └── rsi-core/                 # 控制平面：CLI、契约、版本、Runner、Gate、Ledger、Algo、Improver
-├── examples/
-│   └── toy/log_parse/            # 内置玩具业务（M0/M1 验收载体）
-├── adapters/
-│   └── workbuddy_bench/          # M2 真实基准适配器：Pi Agent + Harness² + Tencent WorkBuddy Bench
-├── docs/superpowers/
-│   ├── specs/                    # M0-M1 与 M2 设计文档
-│   └── plans/                    # 实现计划
-└── tests/
-    ├── unit/                     # 单元测试
-    ├── integration/              # M0 20 轮闭环 & SIGKILL 续跑真容器验收
-    └── security/                 # M1 越界拦截、rubric 偷读拦截 & 三个坏适配器拒绝验收
+  algo["hill_climb · harness2 · gepa"] -.-> select
+  improver["mock · antigravity · piagent"] -.-> improve
+  repo[(".rsi/artifact.git")] -.-> improve
+  playbook[(".rsi/ace/playbook.json")] -.-> improve
+  record -.-> playbook
+  runner["DockerRunner or ExternalHarnessRunner"] -.-> build
+  runner -.-> dev
+  runner -.-> holdout
 ```
 
----
+`harness2` inserts a dev-only probe of K candidates and an optional compose step before the dev gate. `gepa` samples a parent from `.rsi/gepa_pool.json` and still withholds holdout until the dev gate promotes. `ExternalHarnessRunner` is for benchmarks that already sandbox each task; it applies the same score checks.
 
-## 环境准备
+With `memory.ace.enabled: true`, the scheduler loads the playbook before `improve` and, after `record_promote`, reflects on that round's gate outcome. Discarded `harness2` probes are recorded too. The merge writes `.rsi/ace/playbook.json`, appends `.rsi/ace/deltas.jsonl`, and refreshes `.rsi/ace/PLAYBOOK.md`. `harness2` and `gepa` still append promote and overfit lines to `.rsi/EXPERIENCE.md`.
 
-需要 **WSL 2 / Linux**、**Python 3.12+**、**[uv](https://docs.astral.sh/uv/)** 与 **Docker**。
+## Quickstart
+
+Needs Linux (including WSL 2), Python 3.12+, uv, git, and Docker. Run commands from the repository root. The checked-in toy adapter uses `improver.kind: mock` with an empty script, so one round records `no_change` and does not call a model. Baseline and eval still need the frozen image.
 
 ```bash
-# 1. 同步 Python 3.12 依赖
 uv sync --all-packages
 
-# 2. 配置本地模型凭据（.env 已被 gitignore，绝不入库）
-cp .env.example .env
-chmod 600 .env
-# 编辑 .env 填入你的 MODEL_BASE_URL / MODEL_API_KEY / MODEL_NAME
-```
+docker build \
+  -f examples/toy/log_parse/eval/Dockerfile \
+  -t rsi-eval-logparse:2026.12.13 \
+  .
 
-`.env` 示例（OpenAI 兼容格式）：
-
-```env
-MODEL_BASE_URL=https://tokenlink.woa.com/openapi/v1
-MODEL_API_KEY=your-real-api-key
-MODEL_NAME=hy4
-```
-
----
-
-## 快速开始
-
-### 1. 跑通内置玩具业务（M0 + M1）
-
-```bash
-# 构建冻结评测镜像
-docker build -f examples/toy/log_parse/eval/Dockerfile -t rsi-eval-logparse:2026.12.13 .
-
-# 校验契约、空转基线、跑一轮
 uv run rsi validate --adapter examples/toy/log_parse
 uv run rsi baseline --adapter examples/toy/log_parse
 uv run rsi run --adapter examples/toy/log_parse --rounds 1
 uv run rsi status --adapter examples/toy/log_parse
-
-# 运行全部单元测试 + M0 集成验收 + M1 安全隔离验收
-uv run pytest tests/ -v
 ```
 
-### 2. 在 WorkBuddy Bench 上复现 Pi Agent + Harness²（M2）
+The image tag must match `evaluate.image` in [`examples/toy/log_parse/adapter.yaml`](examples/toy/log_parse/adapter.yaml). The toy split is 160 dev cases, 40 holdout cases, and 40 sealed cases. The round loop scores dev and holdout.
+
+`tests/integration/test_m0_acceptance.py` scripts the mock improver through promote, reject, overfit, ledger replay, and a `SIGKILL` resume. That test needs the same image.
+
+### Command reference
+
+| Command | What it does |
+| --- | --- |
+| `rsi new-adapter <dir>` | Write a skeleton (`adapter.yaml`, `evolve.yaml`, `artifact/`, `eval/`, `data/`). |
+| `rsi init --adapter <dir>` | Create `.rsi/artifact.git` and `ledger.db`. `baseline` / `run` initialize state if needed. |
+| `rsi validate --adapter <dir> [--policy policy.yaml] [--export-schemas <dir>]` | Load `adapter.yaml` and `evolve.yaml`. Optionally load a global policy and write JSON Schemas. |
+| `rsi baseline --adapter <dir>` | Score the seed artifact on dev and holdout. No improver call. |
+| `rsi run --adapter <dir> [--rounds N] [--policy policy.yaml]` | Run until `N` rounds, `budget.rounds`, or `budget.max_cost_usd`. Resumes after an interrupt. |
+| `rsi status --adapter <dir>` | Round count, promote count, replayed champion, total USD. |
+| `rsi promote --adapter <dir> --round <id>` | Append a manual promote record and move the `champion` tag. |
+| `rsi report --adapter <dir>` | JSON records plus the champion replayed from `ledger.jsonl`. |
+| `rsi overseer --adapter <dir> [--plateau-rounds N] [--json] [--save]` | Report plateau, overfit-streak, and cheat directives. `--save` appends `.rsi/directives.jsonl`. |
+| `rsi serve --adapter <dir> [--host 127.0.0.1] [--port 8765]` | Read-only dashboard API. |
+
+`--state-dir` overrides the default `<adapter>/.rsi` on every command that keeps state.
+
+### Optional: WorkBuddy Bench adapter
+
+[`adapters/workbuddy_bench`](adapters/workbuddy_bench) is a separate adapter. It sets `algo: harness2`, `improver.kind: piagent`, and `evaluate.runner: external_harness`. Live runs need:
+
+- a `pi` binary on `PATH` (the image Dockerfile installs `@mariozechner/pi-coding-agent`)
+- `WB_BENCH_ROOT` pointing at a checkout of `Tencent/workbuddy-bench` (`eval/run_wb.py` calls `uv run ./scripts/run.sh --job <slug>` there)
+- `MODEL_BASE_URL`, `MODEL_API_KEY`, and `MODEL_NAME` (see [`.env.example`](.env.example); `.env` is gitignored)
+- task rows produced by the sampler below
 
 ```bash
-# 1) 在宿主机安装 Pi Agent CLI（需要 Node 22+）
-npm install -g @mariozechner/pi-coding-agent
+docker build \
+  -f adapters/workbuddy_bench/eval/Dockerfile.pi-mount \
+  -t pi-agent-mount:local \
+  .
 
-# 2) 构建 WorkBuddy Bench v3 split-mount 镜像（只读挂入任务容器 /opt/pi-agent）
-docker build -f adapters/workbuddy_bench/eval/Dockerfile.pi-mount -t pi-agent-mount:local .
-
-# 3) 拉取 Tencent/workbuddy-bench 与 Code 数据集
-git clone https://github.com/Tencent/workbuddy-bench ~/projects/workbuddy-bench
-cd ~/projects/workbuddy-bench && uv sync && ./scripts/dataset/fetch-dataset.sh code
-
-# 4) 分层抽取 Code 16 题切片（12 dev / 4 holdout，seed=42）
-cd ~/projects/little-c-cat-rsi
 uv run python adapters/workbuddy_bench/scripts/prepare_subset.py \
-  --tasks-root ~/projects/workbuddy-bench/datasets/wb-bench-code-v1.0/tasks \
-  --dev-size 12 --holdout-size 4 --seed 42
+  --tasks-root /path/to/workbuddy-bench/tasks \
+  --dev-size 12 \
+  --holdout-size 4 \
+  --seed 42
 
-# 5) 加载 .env 并运行 Baseline + Harness² 进化
+export WB_BENCH_ROOT=/path/to/workbuddy-bench
 set -a && source .env && set +a
-export WB_BENCH_ROOT=~/projects/workbuddy-bench
+
 uv run rsi validate --adapter adapters/workbuddy_bench
 uv run rsi baseline --adapter adapters/workbuddy_bench
 uv run rsi run --adapter adapters/workbuddy_bench --rounds 3
 uv run rsi report --adapter adapters/workbuddy_bench
 ```
 
----
+`--out-dir` defaults to `adapters/workbuddy_bench/data`. The design note uses `datasets/wb-bench-code-v1.0/tasks` inside the external checkout as `--tasks-root`. The dataset stays in that checkout.
 
-## CLI 速查
+### Dashboard
 
-| 命令 | 说明 |
-| --- | --- |
-| `rsi new-adapter <dir>` | 生成新业务适配器骨架 |
-| `rsi init --adapter <dir>` | 初始化 `.rsi/artifact.git` 与 `ledger.db` |
-| `rsi validate --adapter <dir>` | 校验 `adapter.yaml` 与 `evolve.yaml`（支持 `--export-schemas <dir>`） |
-| `rsi baseline --adapter <dir>` | 空转评测基线（不调改进者） |
-| `rsi run --adapter <dir> [--rounds N] [--policy policy.yaml]` | 运行改进循环（支持中断续跑与全局防作弊策略） |
-| `rsi status --adapter <dir>` | 查看当前轮次、晋级数、冠军与花费 |
-| `rsi promote --adapter <dir> --round <id>` | 手动晋级指定轮次为冠军（同步更新 ledger 与 tag） |
-| `rsi report --adapter <dir>` | 输出完整 JSON 运行报告与重放冠军 |
-| `rsi overseer --adapter <dir> [--json] [--save]` | 外圈巡检：检测连续无晋级平台期、过拟合与作弊告警 |
-| `rsi serve --adapter <dir> [--port 8765]` | 启动只读 FastAPI + SSE 看板服务（前端源码位于 `web/`） |
+```bash
+uv run rsi serve --adapter examples/toy/log_parse --port 8765
+```
 
----
+The API is `GET /api/overview`, `/api/rounds`, `/api/trends`, `/api/slices`, and SSE `/api/stream`. To serve the UI from the same process, build it first:
 
-## 防作弊与网络安全策略（白名单 / 黑名单 / 全局策略）
+```bash
+cd web && npm install && npm run build
+```
 
-为防止 Agent 在改进或评测阶段利用网络下载原始数据集或硬编码题目，基座内置两层可配置防作弊策略（支持在 `evolve.yaml` 配置，也可通过 `--policy policy.yaml` 传入全局只读策略，见 `policy.example.yaml`）：
+`npm run dev` proxies `/api` to `127.0.0.1:8765`.
 
-- **优先级**：`blocklist > allowlist > default_action`（推荐全局 `default_action: deny`）。
-- **只紧不松合并**：全局策略与适配器策略合并时，适配器只能追加黑名单或收窄白名单，无法解除全局黑名单或放宽全局 `deny`。
-- **宿主机策略代理（`PolicyProxyServer`）**：每轮自动拉起本地受控 HTTP 代理（环境变量 `RSI_POLICY_PROXY_URL`），按 `host + method + path` 校验请求、拒绝 `CONNECT` 任意隧道、在宿主机自动注入 `Authorization`（API Key 不进容器），所有访问写入 `.rsi/runs/<round_id>/proxy_audit.jsonl`。当 `on_violation: reject_round` 时，任何越权联网尝试直接将本轮判为 `cheat_detected`。
-- **静态 Diff 防作弊门禁（`diff_guard`）**：在 `validate` 阶段扫描候选改动内容，命中 `blocked_patterns` 直接拦截并记 `cheat_detected`。
+## Core concepts and configuration
+
+An adapter directory contains `adapter.yaml` (what is evaluated) and `evolve.yaml` (how it evolves). Both models reject unknown keys.
+
+The toy evolution file is the minimal working example ([`examples/toy/log_parse/evolve.yaml`](examples/toy/log_parse/evolve.yaml)):
+
+```yaml
+adapter: log_parse
+algo: hill_climb
+improver:
+  kind: mock
+  timeout: 60
+budget:
+  rounds: 20
+  candidates_per_round: 1
+  max_cost_usd: 50.0
+gate:
+  require_strict_improvement: true
+  min_delta: 0.015
+  no_regression:
+    per_sample: true
+    tolerance: 0.02
+  holdout:
+    every: 1
+    accept_if: ">= champion - 0.003"
+sealed:
+  report_only: true
+memory:
+  ace:
+    enabled: true
+    max_active_bullets: 48
+    max_context_chars: 4000
+    dedup_similarity: 0.82
+    prune_min_utility: 0.25
+    reflector: deterministic
+```
+
+`accept_if` accepts only a comparison against `champion` plus or minus a finite offset, or a finite literal (`>=`, `<=`, `>`, `<`).
+
+`improver.kind` is `mock`, `antigravity`, or `piagent`. Model settings for `piagent` are `base_url_env` (default `MODEL_BASE_URL`), `api_key_env` (`MODEL_API_KEY`), `model_env` (`MODEL_NAME`), and `provider` (default `openai-compat`).
+
+Algorithm blocks:
+
+| Key | Used by | Role |
+| --- | --- | --- |
+| `harness2.probe_concurrency` | `harness2` | Parallel dev probes, 1–8. |
+| `harness2.compose` | `harness2` | Contrastive compose when at least two probes survive. |
+| `harness2.perspectives` | `harness2` | One prompt focus per candidate. |
+| `harness2.experience_max_chars` | `harness2`, `gepa` | Cap for `.rsi/EXPERIENCE.md`. |
+| `gepa.minibatch_size` | `gepa` | Cases in the reflection minibatch. |
+| `gepa.minibatch_eval` | `gepa` | When true, screen on that minibatch before full dev. Default `false`. |
+| `gepa.merge_prob` | `gepa` | Probability of trying a complementary crossover. |
+| `gepa.frontier_by` | `gepa` | `case` or `group`. |
+| `gepa.seed` | `gepa` | Parent and crossover sampling seed. |
+| `memory.ace.enabled` | any | Read and update `.rsi/ace/playbook.json`. Default `false`. |
+| `memory.ace.max_active_bullets` | ACE | Keep this many active bullets. Default `48`. Extra bullets are archived by utility, oldest id first on a tie. |
+| `memory.ace.max_context_chars` | ACE | Character budget for bullets placed in the improver prompt. Default `4000`. |
+| `memory.ace.max_context_bullets` | ACE | Maximum bullets in one prompt. Default `12`. |
+| `memory.ace.dedup_similarity` | ACE | Token-overlap / sequence similarity at which a new lesson reinforces an existing bullet in the same section. Default `0.82`. |
+| `memory.ace.prune_min_utility` | ACE | Prune when Laplace utility `(helpful + 1) / (helpful + harmful + 2)` falls below this. Default `0.25`. |
+| `memory.ace.min_feedback_to_prune` | ACE | `helpful + harmful` observations required before that utility prune. Default `2`. |
+| `memory.ace.reflector` | ACE | `deterministic` (default) or `llm`. `llm` uses the deterministic extractor when no reflector is injected or the call raises. |
+
+Bullet sections are `strategy`, `failure_mode`, `overfit_warning`, and `domain_insight`. Status is `active`, `archived`, or `pruned`. A generator may mark a shown bullet with `helpful:<id>` or `harmful:<id>`, or return `bullet_feedback`. Those tags increment counts. They do not replace the bullet text. Near-duplicate lessons update or reinforce the existing id. History stays in `playbook.json` after archive or prune.
+
+Core of the toy adapter ([`examples/toy/log_parse/adapter.yaml`](examples/toy/log_parse/adapter.yaml)). The file also sets `artifact.smoke_command`, `splits.sealed`, and `failure_codes`:
+
+```yaml
+name: log_parse
+artifact:
+  root: artifact/
+  entry: artifact/parser.py
+mutable:
+  - artifact/patterns.yml
+  - artifact/parser.py
+evaluate:
+  image: rsi-eval-logparse:2026.12.13
+  command:
+    - python3
+    - /eval/main.py
+    - --split
+    - "{split}"
+    - --manifest
+    - "{manifest}"
+    - --out
+    - "{out}"
+    - --repeats
+    - "{repeats}"
+    - --split-name
+    - "{split_name}"
+  network: none
+  timeout: 120
+splits:
+  dev: data/dev.jsonl
+  holdout: data/holdout.jsonl
+manifest: data/cases.jsonl
+score:
+  primary: field_f1
+  fields: [field_f1, exact_match]
+noise:
+  repeats: 3
+  sigma: 0.005
+```
+
+`evaluate.network` is fixed to `none`. `evaluate.image` must carry an explicit tag other than `latest`. `evaluate.runner` is `docker` (default) or `external_harness`. Command placeholders are `{split}`, `{manifest}`, `{out}`, `{candidate}`, `{repeats}`, `{split_name}`, and `{subset_ids}`.
+
+`score.primary` must appear in `score.fields`. Omitted bounds default to `[0.0, 1.0]`. The schema also accepts optional `splits.sealed` and `evolve.sealed.report_only`. Ledger records store `sealed.queried: false` until something fills that field; the round loop itself scores dev and holdout.
+
+Gate decisions include `baseline`, `promote`, `reject`, `overfit`, `no_change`, `out_of_scope`, `build_failed`, `eval_invalid`, `timeout`, and `cheat_detected`.
+
+### Security policy
+
+Network precedence is blocklist, then allowlist, then `default_action`. Merging a global policy with the adapter policy unions blocklists, narrows allowlists, and keeps the stricter `default_action` and `on_violation`.
+
+[`policy.example.yaml`](policy.example.yaml) is a full example. The keys are:
+
+```yaml
+security:
+  network:
+    default_action: deny          # deny | allow
+    on_violation: reject_round    # reject_round | block_only
+    blocklist: []
+    allowlist: []                 # host, methods, paths
+  diff_guard:
+    enabled: true
+    blocked_patterns: []          # regexes scanned against the candidate diff
+```
+
+During a round the scheduler starts a local proxy and sets `RSI_POLICY_PROXY_URL`. The proxy checks host, method, and path, refuses `CONNECT` when the default action is deny, injects `Authorization` on the host, and appends `.rsi/runs/<round_id>/proxy_audit.jsonl`. `on_violation: reject_round` records `cheat_detected`. `diff_guard` does the same when a blocked pattern matches the candidate diff.
+
+Pass the same document to a run with `rsi run --adapter <dir> --policy policy.yaml`. The top-level key may be `security` or the policy mapping itself.
+
+## Repository structure
+
+```text
+.
+├── pyproject.toml                 # uv workspace, members: packages/*
+├── .env.example
+├── policy.example.yaml
+├── packages/
+│   ├── rsi-core/src/rsi/          # control plane and `rsi` CLI
+│   │   ├── cli.py
+│   │   ├── scheduler.py           # round loop and crash resume
+│   │   ├── algo/                  # hill_climb, harness2, gepa
+│   │   ├── memory/                # ACE playbook: reflect, curate, merge
+│   │   ├── contract/              # adapter, evolve, score, ledger, security
+│   │   ├── improver/              # mock, antigravity, piagent
+│   │   ├── runner/                # docker, external_harness
+│   │   ├── gate/
+│   │   ├── ledger/
+│   │   ├── security/
+│   │   ├── versions/              # .rsi/artifact.git worktrees
+│   │   ├── roles/                 # overseer
+│   │   └── server/                # FastAPI dashboard
+│   └── rsi-eval/src/rsi_eval/     # stdlib-only SDK copied into eval images
+├── examples/toy/log_parse/        # toy adapter (mock improver, Docker eval)
+├── adapters/workbuddy_bench/      # Harness² + Pi Agent external adapter
+├── web/                           # Vite + React dashboard
+├── docs/superpowers/              # design notes and implementation plans
+└── tests/
+    ├── unit/
+    ├── integration/               # toy loop and SIGKILL resume
+    └── security/                  # isolation and bad-score rejection
+```
+
+Per-adapter state under `<adapter>/.rsi/` includes `artifact.git`, `ledger.db`, `ledger.jsonl`, `worktrees/`, `runs/<round>/trace.jsonl`, and, when those algorithms run, `EXPERIENCE.md` and `gepa_pool.json`. With ACE enabled, the same directory also holds `ace/playbook.json`, `ace/deltas.jsonl`, and `ace/PLAYBOOK.md`.
+
+## Development and testing
+
+```bash
+uv sync --all-packages
+
+# Runners are mocked in this suite.
+uv run pytest tests/unit -v
+
+# Docker plus the toy image rsi-eval-logparse:2026.12.13.
+uv run pytest tests/integration -v
+uv run pytest tests/security -v
+
+uv run pytest tests -v
+```
+
+`tests/unit` covers contracts, gates, the ledger, all three algorithms, ACE playbook merge and scheduler wiring, improvers, security policy and proxy, the dashboard API, and the WorkBuddy adapter. `tests/integration` runs the 20-round toy loop (promote, reject, overfit, JSONL replay) and a mid-round `SIGKILL` resume. `tests/security` rejects an out-of-scope edit, checks that build/eval cannot read the rubric or the staged split, and rejects three bad reports: a score outside bounds, a non-zero exit, and a repeat-count mismatch.
+
+Export the Pydantic JSON Schemas with:
+
+```bash
+uv run rsi validate --adapter examples/toy/log_parse --export-schemas /tmp/rsi-schemas
+```
+
+## Roadmap
+
+The tree implements the closed loop and container isolation, the three algorithms and improvers, ACE playbook memory, the external-harness runner, the WorkBuddy adapter, the overseer, and the read-only dashboard. Design notes and plans live in [`docs/superpowers/specs`](docs/superpowers/specs) and [`docs/superpowers/plans`](docs/superpowers/plans).
+
+Those notes list scope that is still outside this repository: multi-tenant permissions, Kubernetes scheduling, and model training. There is no CI workflow in the tree.
+
+## Contributing
+
+There is no `CONTRIBUTING` file. Open a pull request against `main`.
+
+Keep task-specific adapters under `adapters/` or `examples/`. The control-plane package is the shared loop, contracts, and runners. Run `uv run pytest tests/unit -v` before sending a change, and run the integration and security suites when the change touches the Docker runner, the toy evaluator, or isolation.
+
+## License
+
+This repository has no `LICENSE` file. No open-source license is granted until one is added.
