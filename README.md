@@ -21,6 +21,7 @@
   - `hill_climb`：单候选严格提升爬山。
   - `harness2`（arXiv:2610.14224）：**Task-Level（Propose × K → Probe(dev) → Compose 对比合成 + 单调回退）** + **Harnessing-Level（持久化 `.rsi/EXPERIENCE.md` 跨轮次经验沉淀）**。
   - `gepa`（Genetic-Pareto Reflective Evolution）：持久化 **Pareto 前沿池（`.rsi/gepa_pool.json`）** + 按领先切片覆盖度加权抽样父代 + **Reflective Minibatch 变异** + **互补前沿 System-Aware Crossover 杂交**（仅当突破全局冠军门禁时才触发 `holdout`）。
+- **ACE 经验记忆**（Agentic Context Engineering, arXiv:2510.04618）：`evolve.yaml` 的 `memory.ace` 打开后，在 `.rsi/ace/playbook.json` 维护带 `id` / 分区 / `helpful` / `harmful` 计数的条目。Generator 读入活跃条目，Reflector 分开记录成功与失败，Curator 只提交增量 delta，由确定性合并写入，避免整本重写。默认 `enabled: false`，旧配置行为不变；`reflector: llm` 且未注入模型时回退到离线提取。
 - **崩溃续跑与确定性重放**：SQLite（WAL）+ 只追加 `ledger.jsonl` 双写，阶段 checkpoint 支持 `SIGKILL` 中断后续跑，`ledger.jsonl` 可确定性重放当前冠军。
 
 ---

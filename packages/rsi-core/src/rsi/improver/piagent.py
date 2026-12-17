@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from rsi.improver.base import ImproveContext, ImproveResult
+from rsi.memory.context import append_playbook
 from rsi.ledger.trace import collect_secret_values, redact_obj, redact_text
 
 
@@ -51,6 +52,10 @@ def _build_prompt(ctx: ImproveContext) -> str:
     ]
     if ctx.experience_path is not None and ctx.experience_path.exists():
         lines.append(f"Read accumulated lessons (read-only) at: {ctx.experience_path}")
+    if ctx.playbook_text:
+        append_playbook(lines, ctx.playbook_text)
+    elif ctx.playbook_path is not None and ctx.playbook_path.exists():
+        lines.append(f"Read the ACE playbook (read-only) at: {ctx.playbook_path}")
     if ctx.dev_data_path is not None:
         lines.append(f"You may inspect dev split examples (read-only) at: {ctx.dev_data_path}")
     lines.append(

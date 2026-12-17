@@ -112,6 +112,27 @@ class GepaSpec(BaseModel):
     frontier_by: Literal["case", "group"] = "case"
 
 
+class AceMemorySpec(BaseModel):
+    """ACE playbook memory. ``enabled`` defaults off so existing evolve.yaml files keep the legacy path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    max_active_bullets: int = Field(default=48, ge=1)
+    max_context_chars: int = Field(default=4000, ge=200)
+    max_context_bullets: int = Field(default=12, ge=1)
+    dedup_similarity: float = Field(default=0.82, ge=0.5, le=1.0)
+    prune_min_utility: float = Field(default=0.25, ge=0.0, le=1.0)
+    min_feedback_to_prune: int = Field(default=2, ge=1)
+    reflector: Literal["deterministic", "llm"] = "deterministic"
+
+
+class MemorySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ace: AceMemorySpec = Field(default_factory=AceMemorySpec)
+
+
 class EvolveConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -121,6 +142,7 @@ class EvolveConfig(BaseModel):
     budget: BudgetSpec = Field(default_factory=BudgetSpec)
     harness2: Harness2Spec = Field(default_factory=Harness2Spec)
     gepa: GepaSpec = Field(default_factory=GepaSpec)
+    memory: MemorySpec = Field(default_factory=MemorySpec)
     gate: GateSpec = Field(default_factory=GateSpec)
     sealed: SealedSpec = Field(default_factory=SealedSpec)
     security: SecurityPolicySpec = Field(default_factory=SecurityPolicySpec)
