@@ -74,6 +74,7 @@ export const TrendsView: React.FC<Props> = ({ trends, onSelectRound }) => {
 
   const yTicks = Array.from({ length: 5 }, (_, k) => yMin + ((yMax - yMin) * k) / 4);
   const imgChangeRounds = new Set(trends.image_changes.map((c) => c.round));
+  const dsVerByRound = new Map((trends.dataset_versions ?? []).map((v) => [v.after_round, v]));
   const hovered = hoverIdx != null ? valid[hoverIdx] : null;
 
   return (
@@ -126,6 +127,19 @@ export const TrendsView: React.FC<Props> = ({ trends, onSelectRound }) => {
               </g>
             ) : null
           )}
+
+          {valid.map((p, i) => {
+            const dv = dsVerByRound.get(p.round);
+            if (!dv) return null;
+            return (
+              <g key={`ds-${dv.version}-${p.round}`}>
+                <line x1={xAt(i)} y1={PAD_T} x2={xAt(i)} y2={PAD_T + plotH} stroke="var(--signal-holdout)" strokeDasharray="3 3" />
+                <text x={xAt(i) + 5} y={PAD_T + 26} fill="var(--signal-holdout)" fontSize="10.5" className="mono">
+                  数据集 {dv.version} (+{dv.merged_count})
+                </text>
+              </g>
+            );
+          })}
 
           {showBand && <polygon points={bandPoly} fill="var(--signal-active)" opacity="0.12" />}
 

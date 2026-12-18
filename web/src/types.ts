@@ -1,4 +1,4 @@
-export type TabKey = "overview" | "rounds" | "trends" | "slices" | "control";
+export type TabKey = "overview" | "rounds" | "trends" | "slices" | "control" | "hosting";
 export type ThemeMode = "dark" | "light";
 
 export interface CheckpointInfo {
@@ -136,6 +136,52 @@ export interface ExportPreviewPayload {
   regression_markdown: string | null;
 }
 
+export interface HostedRelease {
+  release_id: string;
+  adapter: string;
+  round_id: string;
+  sha: string;
+  active: boolean;
+  published_at: string;
+  note?: string;
+}
+
+export interface HostedListPayload {
+  adapter: string;
+  active_release: string | null;
+  releases: HostedRelease[];
+}
+
+export interface FeedbackItem {
+  feedback_id: string;
+  group: string;
+  input: unknown;
+  gold: unknown;
+  actual_output?: unknown;
+  reason?: string;
+  source: string;
+  status: string;
+  created_at: string;
+}
+
+export interface FeedbackPayload {
+  items: FeedbackItem[];
+  versions: { version: string; merged_count: number; dev_added: number; holdout_added: number; after_round: string }[];
+}
+
+export interface CopilotAction {
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  label: string;
+  summary: string;
+}
+
+export interface CopilotReply {
+  reply: string;
+  tool_traces: { tool: string; summary: string }[];
+  proposed_actions: CopilotAction[];
+}
+
 export interface TrendPoint {
   round: string;
   decision: string;
@@ -152,6 +198,13 @@ export interface TrendsData {
   noise_band: number;
   points: TrendPoint[];
   image_changes: { round: string; from?: string; to: string }[];
+  dataset_versions?: {
+    version: string;
+    merged_count: number;
+    dev_added: number;
+    holdout_added: number;
+    after_round: string;
+  }[];
 }
 
 export interface SliceGroup {

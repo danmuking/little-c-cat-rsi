@@ -19,9 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from rsi.contract import ScoreReportModel, load_adapter, load_evolve
+from rsi.copilot import RsiCopilot
 from rsi.deliver import compare_score_reports, export_deliverable, get_round_diff
+from rsi.feedback import FeedbackStore
 from rsi.hitl import InterventionStore
+from rsi.hosting import HostingManager
 from rsi.ledger import LedgerStore
+from rsi.mcp import RsiToolRegistry
 from rsi.onboard import onboard_from_badcases
 from rsi.roles import Overseer
 from rsi.server.manager import RunJobManager, discover_adapters
@@ -61,6 +65,54 @@ class _RunJobPayload(BaseModel):
     rounds: int = 5
     algo: str | None = None
     max_cost_usd: float | None = None
+
+
+class _FeedbackIngestPayload(BaseModel):
+    input: Any
+    expected: Any
+    actual_output: Any = ""
+    group: str = "online"
+    reason: str = ""
+    source: str = "playground"
+    redact_pii: bool = True
+
+
+class _FeedbackMergePayload(BaseModel):
+    dev_ratio: float = 0.7
+
+
+class _HostPublishPayload(BaseModel):
+    round_id: str | None = None
+    require_holdout: bool = True
+    note: str = ""
+
+
+class _HostRollbackPayload(BaseModel):
+    release_id: str
+
+
+class _HostInvokePayload(BaseModel):
+    input: Any
+    release_id: str | None = None
+
+
+class _OpenAIChatPayload(BaseModel):
+    model: str = "champion"
+    messages: list[dict[str, Any]]
+
+
+class _McpCallPayload(BaseModel):
+    name: str
+    arguments: dict[str, Any] = {}
+
+
+class _CopilotChatPayload(BaseModel):
+    message: str
+
+
+class _CopilotExecutePayload(BaseModel):
+    tool_name: str
+    arguments: dict[str, Any] = {}
 
 
 def _load_trace(state_dir: Path, trace_rel: str) -> list[dict[str, Any]]:
@@ -435,10 +487,11 @@ def create_dashboard_app(
 
     @app.get("/api/trends")
     def api_trends() -> dict[str, Any]:
-        _, adapter, _, _ = _ctx()
+        _, adapter, _, st = _ctx()
         primary = adapter.score.primary
         sigma = adapter.noise.sigma
         _, records = _get_records()
+        dataset_versions = FeedbackStore(st).list_versions()
         points: list[dict[str, Any]] = []
         image_changes: list[dict[str, Any]] = []
         prev_image: str | None = None
@@ -468,7 +521,143 @@ def create_dashboard_app(
             "noise_band": round(3.0 * sigma, 6),
             "points": points,
             "image_changes": image_changes,
+            "dataset_versions": dataset_versions,
         }
+
+    # ------------------------------------------------------------------
+    # Online Badcase Feedback & Dataset Versioning
+    # ------------------------------------------------------------------
+    @app.get("/api/feedback")
+    def api_get_feedback(status: str = "all") -> dict[str, Any]:
+        _, _, _, st = _ctx()
+        fb = FeedbackStore(st)
+        return {"items": fb.list_inbox(status=status), "versions": fb.list_versions()}
+
+    @app.post("/api/feedback/ingest")
+    def api_ingest_feedback(body: _FeedbackIngestPayload) -> dict[str, Any]:
+        _, _, _, st = _ctx()
+        fb = FeedbackStore(st)
+        return fb.ingest(
+            case_input=body.input,
+            expected=body.expected,
+            actual_output=body.actual_output,
+            group=body.group,
+            reason=body.reason,
+            source=body.source,
+            redact_pii=body.redact_pii,
+        )
+
+    @app.post("/api/feedback/merge")
+    def api_merge_feedback(body: _FeedbackMergePayload) -> dict[str, Any]:
+        if job_mgr.is_running():
+            raise HTTPException(status_code=409, detail="cannot merge feedback while a background job is running")
+        ad_dir, _, _, st = _ctx()
+        fb = FeedbackStore(st)
+        return fb.merge_into_splits(ad_dir, dev_ratio=body.dev_ratio)
+
+    # ------------------------------------------------------------------
+    # Hosted Champion Serving + OpenAI-Compatible Endpoint
+    # ------------------------------------------------------------------
+    @app.get("/api/hosted/releases")
+    def api_hosted_releases() -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        return HostingManager(ad_dir, state_dir=st).list_releases()
+
+    @app.post("/api/hosted/publish")
+    def api_hosted_publish(body: _HostPublishPayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        try:
+            return HostingManager(ad_dir, state_dir=st).publish(
+                round_id=body.round_id,
+                require_holdout=body.require_holdout,
+                note=body.note,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/hosted/rollback")
+    def api_hosted_rollback(body: _HostRollbackPayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        try:
+            return HostingManager(ad_dir, state_dir=st).rollback(body.release_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/hosted/invoke")
+    def api_hosted_invoke(body: _HostInvokePayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        try:
+            return HostingManager(ad_dir, state_dir=st).invoke(body.input, release_id=body.release_id)
+        except (RuntimeError, ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/chat/completions")
+    def api_openai_compat(body: _OpenAIChatPayload) -> dict[str, Any]:
+        ad_dir, adapter, _, st = _ctx()
+        user_msgs = [str(m.get("content", "")) for m in body.messages if m.get("role") == "user"]
+        prompt_text = user_msgs[-1] if user_msgs else ""
+        try:
+            res = HostingManager(ad_dir, state_dir=st).invoke(prompt_text)
+        except (RuntimeError, ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "id": f"chatcmpl-rsi-{res['release_id']}",
+            "object": "chat.completion",
+            "model": f"{adapter.name}:{res['release_id']}",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": res["output"]},
+                    "finish_reason": "stop",
+                }
+            ],
+            "rsi_meta": {
+                "release_id": res["release_id"],
+                "round_id": res["round_id"],
+                "sha": res["sha"],
+                "mode": res["mode"],
+                "latency_ms": res["latency_ms"],
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Unified MCP Tools over HTTP & Built-in Web Copilot Agent
+    # ------------------------------------------------------------------
+    @app.get("/api/mcp/tools")
+    def api_mcp_tools() -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
+        return {
+            "tools": [
+                {**t.to_mcp_schema(), "risk": t.risk}
+                for t in reg.list_tools()
+            ]
+        }
+
+    @app.post("/api/mcp/call")
+    def api_mcp_call(body: _McpCallPayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
+        try:
+            return {"ok": True, "result": reg.call(body.name, body.arguments)}
+        except (KeyError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/copilot/chat")
+    def api_copilot_chat(body: _CopilotChatPayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
+        return RsiCopilot(reg).chat(body.message)
+
+    @app.post("/api/copilot/execute")
+    def api_copilot_execute(body: _CopilotExecutePayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
+        try:
+            res = reg.call(body.tool_name, body.arguments)
+            return {"ok": True, "tool_name": body.tool_name, "result": res}
+        except (KeyError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/slices")
     def api_slices() -> dict[str, Any]:

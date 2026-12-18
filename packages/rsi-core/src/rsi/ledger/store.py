@@ -285,3 +285,15 @@ class LedgerStore:
                 raise ValueError(
                     f"case_id set drifted for split '{split}': expected fingerprint {row['value'][:12]}, got {digest[:12]}"
                 )
+
+    def refresh_case_id_fingerprint(self, split: str, case_ids: list[str]) -> str:
+        """Explicitly update stored case_id fingerprint during an authorized dataset version upgrade."""
+        sorted_ids = sorted(set(case_ids))
+        digest = hashlib.sha256("\n".join(sorted_ids).encode("utf-8")).hexdigest()
+        key = f"case_ids_sha256:{split}"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, digest),
+            )
+        return digest

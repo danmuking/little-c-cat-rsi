@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ControlView } from "./components/ControlView";
+import { CopilotDrawer } from "./components/CopilotDrawer";
 import { EvolutionChronometer } from "./components/EvolutionChronometer";
+import { HostingView } from "./components/HostingView";
 import { OnboardModal } from "./components/OnboardModal";
 import { OverviewView } from "./components/OverviewView";
 import { RoundDrawer } from "./components/RoundDrawer";
@@ -32,6 +34,8 @@ import {
   PIPELINE_STAGES,
   type AdapterSummary,
   type CheckpointInfo,
+  type FeedbackPayload,
+  type HostedListPayload,
   type InterventionsPayload,
   type JobStatusPayload,
   type OverviewData,
@@ -50,6 +54,7 @@ const TABS: { key: TabKey; label: string; shortcut: string; Icon: React.FC<{ siz
   { key: "trends", label: "演化趋势", shortcut: "3", Icon: IconTrend },
   { key: "slices", label: "能力切片", shortcut: "4", Icon: IconGrid },
   { key: "control", label: "交付与干预", shortcut: "5", Icon: IconShield },
+  { key: "hosting", label: "托管与回流", shortcut: "6", Icon: IconSpark },
 ];
 
 export default function App() {
@@ -80,7 +85,10 @@ export default function App() {
   });
   const [adapters, setAdapters] = useState<AdapterSummary[]>([]);
   const [job, setJob] = useState<JobStatusPayload | null>(null);
+  const [hosted, setHosted] = useState<HostedListPayload>({ adapter: "", active_release: null, releases: [] });
+  const [feedback, setFeedback] = useState<FeedbackPayload>({ items: [], versions: [] });
   const [onboardOpen, setOnboardOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [decisionFilter, setDecisionFilter] = useState<string>("");
@@ -117,7 +125,7 @@ export default function App() {
 
     setRefreshing(true);
     try {
-      const [ov, rd, tr, sl, reg, hitl, ads, jst] = await Promise.all([
+      const [ov, rd, tr, sl, reg, hitl, ads, jst, hst, fb] = await Promise.all([
         fetch("/api/overview").then((r) => {
           if (!r.ok) throw new Error("overview failed");
           return r.json();
@@ -129,6 +137,8 @@ export default function App() {
         fetch("/api/interventions").then((r) => (r.ok ? r.json() : null)),
         fetch("/api/adapters").then((r) => (r.ok ? r.json() : null)),
         fetch("/api/job/status").then((r) => (r.ok ? r.json() : null)),
+        fetch("/api/hosted/releases").then((r) => (r.ok ? r.json() : null)),
+        fetch("/api/feedback").then((r) => (r.ok ? r.json() : null)),
       ]);
       setOverview(ov);
       setRounds(rd.records || []);
@@ -139,6 +149,8 @@ export default function App() {
       if (hitl) setInterventions(hitl);
       if (ads?.adapters) setAdapters(ads.adapters);
       if (jst) setJob(jst);
+      if (hst) setHosted(hst);
+      if (fb) setFeedback(fb);
       setLastSync(new Date().toLocaleTimeString());
     } catch {
       setSseState("offline");
@@ -177,6 +189,7 @@ export default function App() {
       else if (e.key === "3") setTab("trends");
       else if (e.key === "4") setTab("slices");
       else if (e.key === "5") setTab("control");
+      else if (e.key === "6") setTab("hosting");
       else if (e.key === "/") {
         e.preventDefault();
         setTab("rounds");
@@ -404,6 +417,11 @@ export default function App() {
             新建评测
           </button>
 
+          <button className={`ctrl-btn ${copilotOpen ? "is-active" : ""}`} onClick={() => setCopilotOpen(true)}>
+            <IconSpark size={14} />
+            AI 副驾驶
+          </button>
+
           <button
             className={`ctrl-btn ${demoMode ? "is-active" : ""}`}
             onClick={() => {
@@ -477,7 +495,7 @@ export default function App() {
         </nav>
 
         <div className="shortcut-hint">
-          快捷键 <span className="keycap mono">1-5</span> 切换视图，
+          快捷键 <span className="keycap mono">1-6</span> 切换视图，
           <span className="keycap mono">/</span> 搜索轮次，
           <span className="keycap mono">Esc</span> 关闭抽屉
         </div>
@@ -550,6 +568,27 @@ export default function App() {
           onDeleteRule={handleDeleteRule}
         />
       )}
+
+      {tab === "hosting" && (
+        <HostingView
+          adapterName={overview?.adapter ?? "adapter"}
+          demoMode={demoMode}
+          hosted={hosted}
+          feedback={feedback}
+          onRefresh={loadAll}
+          onNotify={notify}
+        />
+      )}
+
+      <CopilotDrawer
+        open={copilotOpen}
+        demoMode={demoMode}
+        onClose={() => setCopilotOpen(false)}
+        onExecuted={(msg) => {
+          notify(msg);
+          loadAll();
+        }}
+      />
 
       <OnboardModal
         open={onboardOpen}

@@ -10,8 +10,11 @@ import yaml
 
 from rsi.contract import CostInfo, GateDecision, LedgerRecord, export_json_schemas, load_adapter, load_evolve, load_security_policy
 from rsi.deliver import export_deliverable
+from rsi.feedback import FeedbackStore
 from rsi.hitl import InterventionStore
+from rsi.hosting import HostingManager
 from rsi.ledger import LedgerStore
+from rsi.mcp import RsiMcpServer
 from rsi.onboard import onboard_from_badcases
 from rsi.roles import Overseer
 from rsi.scheduler import Scheduler
@@ -366,3 +369,65 @@ def intervene_cmd(
         typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
         return
     typer.echo(json.dumps(store.load(), indent=2, ensure_ascii=False))
+
+
+@app.command("mcp")
+def mcp_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+) -> None:
+    """Start JSON-RPC 2.0 MCP server over stdio for external AI agents (Claude Code, Cursor, Antigravity)."""
+    RsiMcpServer(adapter, state_dir=state_dir).serve_stdio()
+
+
+@app.command("feedback")
+def feedback_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    ingest_json: Optional[str] = typer.Option(None, "--ingest-json", help="JSON object with input, expected, optional group/reason"),
+    merge: bool = typer.Option(False, "--merge", help="Stratified-merge pending online badcases into dev/holdout and bump dataset version"),
+    dev_ratio: float = typer.Option(0.7, "--dev-ratio", help="Fraction of merged badcases routed to dev split"),
+) -> None:
+    """Manage online badcase feedback inbox and versioned dataset merges."""
+    st = (state_dir or (adapter / ".rsi")).resolve()
+    fb = FeedbackStore(st)
+    if ingest_json:
+        obj = json.loads(ingest_json)
+        res = fb.ingest(
+            case_input=obj.get("input", ""),
+            expected=obj.get("expected", obj.get("gold", "")),
+            actual_output=obj.get("actual_output", ""),
+            group=str(obj.get("group", "online")),
+            reason=str(obj.get("reason", "")),
+            source="cli",
+        )
+        typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    if merge:
+        res = fb.merge_into_splits(adapter, dev_ratio=dev_ratio)
+        typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    typer.echo(json.dumps({"items": fb.list_inbox(status="all"), "versions": fb.list_versions()}, indent=2, ensure_ascii=False))
+
+
+@app.command("host")
+def host_cmd(
+    adapter: Path = typer.Option(..., "--adapter", help="Path to adapter directory"),
+    state_dir: Optional[Path] = typer.Option(None, "--state-dir", help="Optional state directory"),
+    publish: bool = typer.Option(False, "--publish", help="Publish holdout-verified champion as active hosted release"),
+    round_id: Optional[str] = typer.Option(None, "--round", help="Optional specific round to publish"),
+    rollback: Optional[str] = typer.Option(None, "--rollback", help="Roll back active hosted release to release_id"),
+    invoke: Optional[str] = typer.Option(None, "--invoke", help="Invoke the active hosted release on input text"),
+) -> None:
+    """Publish, roll back, or invoke hosted RSI champion releases."""
+    hm = HostingManager(adapter, state_dir=state_dir)
+    if publish:
+        typer.echo(json.dumps(hm.publish(round_id=round_id), indent=2, ensure_ascii=False))
+        return
+    if rollback:
+        typer.echo(json.dumps(hm.rollback(rollback), indent=2, ensure_ascii=False))
+        return
+    if invoke is not None:
+        typer.echo(json.dumps(hm.invoke(invoke), indent=2, ensure_ascii=False))
+        return
+    typer.echo(json.dumps(hm.list_releases(), indent=2, ensure_ascii=False))
