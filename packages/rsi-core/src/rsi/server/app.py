@@ -1,23 +1,32 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import re
+import tempfile
+import zipfile
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from rsi.contract import ScoreReportModel, load_adapter
-from rsi.deliver import compare_score_reports, get_round_diff
+from rsi.contract import ScoreReportModel, load_adapter, load_evolve
+from rsi.deliver import compare_score_reports, export_deliverable, get_round_diff
 from rsi.hitl import InterventionStore
 from rsi.ledger import LedgerStore
+from rsi.onboard import onboard_from_badcases
 from rsi.roles import Overseer
+from rsi.server.manager import RunJobManager, discover_adapters
+
+_SAFE_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 
 class _LockPayload(BaseModel):
@@ -32,6 +41,26 @@ class _RulePayload(BaseModel):
 class _VetoPayload(BaseModel):
     round_id: str
     reason: str = "manual human veto"
+
+
+class _SelectAdapterPayload(BaseModel):
+    path: str
+
+
+class _OnboardPayload(BaseModel):
+    name: str
+    filename: str = "badcases.jsonl"
+    content_text: str
+    scorer_kind: str = "exact_match"
+    algo: str = "hyperband"
+    artifact_kind: str = "code"
+    redact_pii: bool = True
+
+
+class _RunJobPayload(BaseModel):
+    rounds: int = 5
+    algo: str | None = None
+    max_cost_usd: float | None = None
 
 
 def _load_trace(state_dir: Path, trace_rel: str) -> list[dict[str, Any]]:
@@ -57,14 +86,33 @@ def create_dashboard_app(
     *,
     state_dir: Path | None = None,
     web_dist_dir: Path | None = None,
+    workspace_root: Path | None = None,
 ) -> FastAPI:
-    ad_dir = adapter_dir.resolve()
-    adapter = load_adapter(ad_dir / "adapter.yaml")
-    st = (state_dir or (ad_dir / ".rsi")).resolve()
-    primary = adapter.score.primary
-    sigma = adapter.noise.sigma
+    initial_ad = adapter_dir.resolve()
+    initial_state_override = state_dir.resolve() if state_dir is not None else None
 
-    app = FastAPI(title=f"RSI Dashboard — {adapter.name}", version="0.1.0")
+    # Infer repo/workspace root for adapter discovery & onboarding destination
+    inferred_root = workspace_root.resolve() if workspace_root is not None else initial_ad.parent
+    for cand_parent in (initial_ad.parent, initial_ad.parent.parent, initial_ad.parent.parent.parent):
+        if (cand_parent / "adapters").is_dir() or (cand_parent / "pyproject.toml").is_file():
+            inferred_root = cand_parent
+            break
+
+    active_ctx: dict[str, Any] = {
+        "ad_dir": initial_ad,
+        "state_override": initial_state_override,
+    }
+    job_mgr = RunJobManager()
+
+    def _ctx():
+        ad_dir: Path = active_ctx["ad_dir"]
+        adapter = load_adapter(ad_dir / "adapter.yaml")
+        ev_path = ad_dir / "evolve.yaml"
+        ev = load_evolve(ev_path) if ev_path.is_file() else None
+        st = active_ctx["state_override"] if (ad_dir == initial_ad and active_ctx["state_override"] is not None) else (ad_dir / ".rsi").resolve()
+        return ad_dir, adapter, ev, st
+
+    app = FastAPI(title="RSI Observatory Control Plane", version="0.2.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -73,12 +121,142 @@ def create_dashboard_app(
     )
 
     def _get_records():
+        _, _, _, st = _ctx()
         store = LedgerStore(st)
         store.reconcile()
         return store, store.list_records()
 
+    # ------------------------------------------------------------------
+    # Multi-Adapter Discovery & Switching
+    # ------------------------------------------------------------------
+    @app.get("/api/adapters")
+    def api_list_adapters() -> dict[str, Any]:
+        ad_dir, _, _, _ = _ctx()
+        roots = [inferred_root / "adapters", inferred_root / "examples", ad_dir.parent]
+        return {"adapters": discover_adapters(roots, ad_dir)}
+
+    @app.post("/api/adapters/select")
+    def api_select_adapter(body: _SelectAdapterPayload) -> dict[str, Any]:
+        if job_mgr.is_running():
+            raise HTTPException(status_code=409, detail="cannot switch adapter while a background job is running")
+        target = Path(body.path).resolve()
+        if not (target / "adapter.yaml").is_file() or not (target / "evolve.yaml").is_file():
+            raise HTTPException(status_code=400, detail=f"invalid adapter directory: {target}")
+        load_adapter(target / "adapter.yaml")
+        load_evolve(target / "evolve.yaml")
+        active_ctx["ad_dir"] = target
+        return {"active": str(target)}
+
+    # ------------------------------------------------------------------
+    # Browser One-Click Badcase Onboarding
+    # ------------------------------------------------------------------
+    @app.post("/api/onboard")
+    def api_onboard(body: _OnboardPayload) -> dict[str, Any]:
+        if job_mgr.is_running():
+            raise HTTPException(status_code=409, detail="cannot onboard while a background job is running")
+        clean_name = _SAFE_NAME_RE.sub("_", body.name.strip()).strip("_").lower()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="adapter name is required")
+        if not body.content_text.strip():
+            raise HTTPException(status_code=400, detail="badcase file content is empty")
+
+        suffix = Path(body.filename).suffix.lower() or ".jsonl"
+        if suffix not in (".csv", ".jsonl", ".json"):
+            suffix = ".jsonl"
+
+        out_dir = (inferred_root / "adapters" / clean_name).resolve()
+        with tempfile.TemporaryDirectory(prefix="rsi-onboard-") as tmp_s:
+            src = Path(tmp_s) / f"upload{suffix}"
+            src.write_text(body.content_text, encoding="utf-8")
+            try:
+                summary = onboard_from_badcases(
+                    source_path=src,
+                    out_dir=out_dir,
+                    adapter_name=clean_name,
+                    scorer_kind=body.scorer_kind,
+                    algo=body.algo,
+                    artifact_kind=body.artifact_kind,
+                    redact_pii=body.redact_pii,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        active_ctx["ad_dir"] = out_dir
+        return {
+            "adapter_dir": str(summary.adapter_dir),
+            "adapter_name": summary.adapter_name,
+            "total_cases": summary.total_cases,
+            "train_count": summary.train_count,
+            "dev_count": summary.dev_count,
+            "holdout_count": summary.holdout_count,
+            "groups": summary.groups,
+            "pii_redactions": summary.pii_redactions,
+            "scorer_kind": summary.scorer_kind,
+        }
+
+    # ------------------------------------------------------------------
+    # Background Execution Control (Baseline / Run / Stop / Logs)
+    # ------------------------------------------------------------------
+    @app.get("/api/job/status")
+    def api_job_status() -> dict[str, Any]:
+        _, _, ev, _ = _ctx()
+        st = job_mgr.status()
+        st["config"] = {
+            "algo": ev.algo if ev else "hill_climb",
+            "rounds": ev.budget.rounds if ev else 10,
+            "max_cost_usd": ev.budget.max_cost_usd if ev else 50.0,
+        }
+        return st
+
+    @app.post("/api/job/baseline")
+    def api_job_baseline() -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        try:
+            return job_mgr.start(kind="baseline", adapter_dir=ad_dir, state_dir=st)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/job/run")
+    def api_job_run(body: _RunJobPayload) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        # Apply requested algo / max_cost_usd overrides cleanly to evolve.yaml if changed
+        if body.algo is not None or body.max_cost_usd is not None:
+            ev_path = ad_dir / "evolve.yaml"
+            raw = yaml.safe_load(ev_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if body.algo:
+                    raw["algo"] = body.algo
+                    if body.algo == "hill_climb":
+                        raw.setdefault("budget", {})["candidates_per_round"] = 1
+                if body.max_cost_usd is not None:
+                    raw.setdefault("budget", {})["max_cost_usd"] = float(body.max_cost_usd)
+                # Validate before writing
+                from rsi.contract import EvolveConfig
+
+                EvolveConfig.model_validate(raw)
+                ev_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+
+        try:
+            return job_mgr.start(
+                kind="run",
+                adapter_dir=ad_dir,
+                state_dir=st,
+                extra_args=["--rounds", str(max(1, body.rounds))],
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/job/stop")
+    def api_job_stop() -> dict[str, Any]:
+        return job_mgr.stop()
+
+    # ------------------------------------------------------------------
+    # Telemetry & Inspection Endpoints
+    # ------------------------------------------------------------------
     @app.get("/api/overview")
     def api_overview() -> dict[str, Any]:
+        _, adapter, ev, st = _ctx()
+        primary = adapter.score.primary
         store, records = _get_records()
         non_base = [r for r in records if r.round != "seed"]
         hitl = InterventionStore(st)
@@ -98,6 +276,7 @@ def create_dashboard_app(
 
         return {
             "adapter": adapter.name,
+            "algo": ev.algo if ev else "hill_climb",
             "primary_metric": primary,
             "total_rounds": len(non_base),
             "promotes": decisions.get("promote", 0),
@@ -116,23 +295,25 @@ def create_dashboard_app(
 
     @app.get("/api/rounds")
     def api_rounds() -> dict[str, Any]:
+        _, adapter, _, _ = _ctx()
         store, records = _get_records()
         checkpoints = {c["round_id"]: c for c in store.list_checkpoints() if c["round_id"]}
         return {
-            "primary_metric": primary,
+            "primary_metric": adapter.score.primary,
             "records": [r.model_dump() for r in records],
             "checkpoints": checkpoints,
         }
 
     @app.get("/api/rounds/{round_id}")
     def api_round_detail(round_id: str) -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
         store, _ = _get_records()
         rec = store.get_record(round_id)
         if rec is None:
             raise HTTPException(status_code=404, detail=f"round {round_id} not found")
         diff_text = get_round_diff(st, rec.parent or "seed", rec.diff.sha) if rec.diff.sha else ""
         return {
-            "primary_metric": primary,
+            "primary_metric": adapter.score.primary,
             "record": rec.model_dump(),
             "trace": _load_trace(st, rec.trace),
             "diff_text": diff_text,
@@ -140,6 +321,8 @@ def create_dashboard_app(
 
     @app.get("/api/regression")
     def api_regression() -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
+        primary = adapter.score.primary
         seed_dev_p = st / "seed_dev_score.json"
         champ_dev_p = st / "champion_dev_score.json"
         if not seed_dev_p.is_file() or not champ_dev_p.is_file():
@@ -157,8 +340,56 @@ def create_dashboard_app(
             ho_reg = compare_score_reports(seed_ho, champ_ho, primary=primary).to_dict()
         return {"primary_metric": primary, "dev": dev_reg, "holdout": ho_reg}
 
+    # ------------------------------------------------------------------
+    # One-Click Deliverable Export (ZIP Download + PR Preview)
+    # ------------------------------------------------------------------
+    @app.get("/api/export/preview")
+    def api_export_preview(round_id: str | None = None) -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        with tempfile.TemporaryDirectory(prefix="rsi-export-") as tmp_s:
+            try:
+                res = export_deliverable(ad_dir, Path(tmp_s), state_dir=st, round_id=round_id)
+            except (RuntimeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "round_id": res.round_id,
+                "sha": res.sha[:7],
+                "pr_description": res.pr_description_path.read_text(encoding="utf-8"),
+                "patch": res.patch_path.read_text(encoding="utf-8"),
+                "manifest": json.loads(res.manifest_path.read_text(encoding="utf-8")),
+                "regression_markdown": res.regression_report_path.read_text(encoding="utf-8")
+                if res.regression_report_path and res.regression_report_path.is_file()
+                else None,
+            }
+
+    @app.get("/api/export/download")
+    def api_export_download(round_id: str | None = None) -> Response:
+        ad_dir, adapter, _, st = _ctx()
+        with tempfile.TemporaryDirectory(prefix="rsi-export-zip-") as tmp_s:
+            out_dir = Path(tmp_s) / "bundle"
+            try:
+                res = export_deliverable(ad_dir, out_dir, state_dir=st, round_id=round_id)
+            except (RuntimeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(out_dir.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, arcname=p.relative_to(out_dir).as_posix())
+            filename = f"{adapter.name}-{res.round_id}-{res.sha[:7]}.zip"
+            return Response(
+                content=buf.getvalue(),
+                media_type="application/zip",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+
+    # ------------------------------------------------------------------
+    # Human-in-the-Loop Interventions
+    # ------------------------------------------------------------------
     @app.get("/api/interventions")
     def api_get_interventions() -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
         hitl = InterventionStore(st)
         data = hitl.load()
         data["mutable_paths"] = list(adapter.mutable)
@@ -166,6 +397,7 @@ def create_dashboard_app(
 
     @app.post("/api/interventions/locks")
     def api_toggle_lock(body: _LockPayload) -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
         hitl = InterventionStore(st)
         data = hitl.unlock_path(body.path) if body.action == "unlock" else hitl.lock_path(body.path)
         data["mutable_paths"] = list(adapter.mutable)
@@ -175,6 +407,7 @@ def create_dashboard_app(
     def api_add_rule(body: _RulePayload) -> dict[str, Any]:
         if not body.text.strip():
             raise HTTPException(status_code=400, detail="rule text cannot be empty")
+        _, adapter, _, st = _ctx()
         hitl = InterventionStore(st)
         data = hitl.add_rule(body.text)
         data["mutable_paths"] = list(adapter.mutable)
@@ -182,6 +415,7 @@ def create_dashboard_app(
 
     @app.delete("/api/interventions/rules/{rule_id}")
     def api_delete_rule(rule_id: str) -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
         hitl = InterventionStore(st)
         data = hitl.remove_rule(rule_id)
         data["mutable_paths"] = list(adapter.mutable)
@@ -189,6 +423,7 @@ def create_dashboard_app(
 
     @app.post("/api/interventions/veto")
     def api_veto_round(body: _VetoPayload) -> dict[str, Any]:
+        ad_dir, adapter, _, st = _ctx()
         hitl = InterventionStore(st)
         res = hitl.veto_round(
             body.round_id,
@@ -200,6 +435,9 @@ def create_dashboard_app(
 
     @app.get("/api/trends")
     def api_trends() -> dict[str, Any]:
+        _, adapter, _, _ = _ctx()
+        primary = adapter.score.primary
+        sigma = adapter.noise.sigma
         _, records = _get_records()
         points: list[dict[str, Any]] = []
         image_changes: list[dict[str, Any]] = []
@@ -234,6 +472,8 @@ def create_dashboard_app(
 
     @app.get("/api/slices")
     def api_slices() -> dict[str, Any]:
+        _, adapter, _, st = _ctx()
+        primary = adapter.score.primary
         champ_file = st / "champion_dev_score.json"
         if not champ_file.is_file():
             return {"primary_metric": primary, "groups": []}
@@ -265,16 +505,21 @@ def create_dashboard_app(
     @app.get("/api/stream")
     async def api_stream() -> StreamingResponse:
         async def _event_gen():
-            last_sig: tuple[int, str | None, str | None, str | None] | None = None
+            last_sig: tuple[Any, ...] | None = None
             while True:
+                ad_dir, _, _, _ = _ctx()
                 store, records = _get_records()
                 cps = store.list_checkpoints()
                 active = next((c for c in reversed(cps) if c["status"] != "done"), None)
+                jstat = job_mgr.status()
                 sig = (
+                    str(ad_dir),
                     len(records),
                     active["round_id"] if active else None,
                     active["stage"] if active else None,
                     active["status"] if active else None,
+                    jstat["running"],
+                    len(jstat["logs"]),
                 )
                 if sig != last_sig:
                     last_sig = sig
@@ -283,6 +528,7 @@ def create_dashboard_app(
                             "count": len(records),
                             "latest": records[-1].round if records else None,
                             "active_round": active,
+                            "job_running": jstat["running"],
                         }
                     )
                     yield f"data: {payload}\n\n"
@@ -298,9 +544,7 @@ def create_dashboard_app(
         def _index_fallback() -> str:
             return (
                 "<html><body style='font-family:system-ui;padding:32px'>"
-                f"<h2>RSI Dashboard API ({adapter.name})</h2>"
-                "<p>Read-only API is running at <code>/api/overview</code>, <code>/api/rounds</code>, "
-                "<code>/api/trends</code>, <code>/api/slices</code>, <code>/api/stream</code>.</p>"
+                "<h2>RSI Observatory API</h2>"
                 "<p>Build the React UI with <code>cd web && npm install && npm run build</code>.</p>"
                 "</body></html>"
             )

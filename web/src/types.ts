@@ -103,6 +103,39 @@ export interface InterventionsPayload {
   mutable_paths: string[];
 }
 
+export interface AdapterSummary {
+  name: string;
+  path: string;
+  algo: string;
+  primary_metric: string;
+  active: boolean;
+}
+
+export interface JobStatusPayload {
+  running: boolean;
+  kind: string | null;
+  adapter: string | null;
+  pid: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  exit_code: number | null;
+  logs: string[];
+  config?: {
+    algo: string;
+    rounds: number;
+    max_cost_usd: number;
+  };
+}
+
+export interface ExportPreviewPayload {
+  round_id: string;
+  sha: string;
+  pr_description: string;
+  patch: string;
+  manifest: Record<string, unknown>;
+  regression_markdown: string | null;
+}
+
 export interface TrendPoint {
   round: string;
   decision: string;

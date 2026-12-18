@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { IconCopy, IconShield } from "../icons";
-import type { InterventionsPayload, RegressionPayload } from "../types";
+import type { ExportPreviewPayload, InterventionsPayload, RegressionPayload } from "../types";
 
 interface Props {
   adapterName: string;
+  demoMode: boolean;
   regression: RegressionPayload | null;
   interventions: InterventionsPayload;
   onToggleLock: (path: string, locked: boolean) => void;
@@ -13,6 +14,7 @@ interface Props {
 
 export const ControlView: React.FC<Props> = ({
   adapterName,
+  demoMode,
   regression,
   interventions,
   onToggleLock,
@@ -21,13 +23,48 @@ export const ControlView: React.FC<Props> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [ruleDraft, setRuleDraft] = useState("");
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [prPreview, setPrPreview] = useState<ExportPreviewPayload | null>(null);
+  const [copiedPr, setCopiedPr] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
 
   const dev = regression?.dev ?? null;
   const ho = regression?.holdout ?? null;
-  const exportCmd = `uv run rsi export --adapter adapters/${adapterName} --out ./release_${adapterName}`;
 
   const cases = (dev?.cases ?? []).filter((c) => statusFilter === "all" || c.status === statusFilter);
+
+  const handlePreviewPr = async () => {
+    setExportErr(null);
+    if (demoMode) {
+      setPrPreview({
+        round_id: "r-0009",
+        sha: "e7a4c19",
+        pr_description: `# RSI Rollout: \`${adapterName}\` (r-0009 @ \`e7a4c19\`)\n\n- Dev Score: \`0.8425\` (+0.2305)\n- Holdout Score: \`0.8180\` (VERIFIED)\n- Fixed Cases: \`4\` | Regressed Cases: \`0\`\n`,
+        patch: "",
+        manifest: {},
+        regression_markdown: null,
+      });
+      return;
+    }
+    try {
+      const r = await fetch("/api/export/preview");
+      const data = await r.json();
+      if (!r.ok) {
+        setExportErr(data.detail || "尚无可导出的冠军版本");
+        return;
+      }
+      setPrPreview(data);
+    } catch (err) {
+      setExportErr(String(err));
+    }
+  };
+
+  const handleDownloadZip = () => {
+    if (demoMode) {
+      handlePreviewPr();
+      return;
+    }
+    window.location.href = "/api/export/download";
+  };
 
   const handleAddRule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,18 +84,49 @@ export const ControlView: React.FC<Props> = ({
               逐条核对修好了哪些 Badcase、有没有把原本通过的样本改坏
             </div>
           </div>
-          <button
-            className="ctrl-btn mono"
-            onClick={() => {
-              navigator.clipboard?.writeText(exportCmd).catch(() => {});
-              setCopiedCmd(true);
-              setTimeout(() => setCopiedCmd(false), 1500);
-            }}
-          >
-            <IconCopy size={12} />
-            {copiedCmd ? "已复制导出命令" : "复制一键导出 PR 命令"}
-          </button>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button className="ctrl-btn" onClick={handlePreviewPr}>
+              预览 PR 描述
+            </button>
+            <button className="action-primary" onClick={handleDownloadZip}>
+              下载交付包 (ZIP)
+            </button>
+          </div>
         </div>
+
+        {exportErr && (
+          <div className="directive-row critical" style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12.5 }}>{exportErr}</div>
+          </div>
+        )}
+
+        {prPreview && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <span className="cell-label">PR 描述预览（{prPreview.round_id} @ {prPreview.sha}）</span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="ctrl-btn"
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(prPreview.pr_description).catch(() => {});
+                    setCopiedPr(true);
+                    setTimeout(() => setCopiedPr(false), 1400);
+                  }}
+                >
+                  <IconCopy size={12} />
+                  {copiedPr ? "已复制 PR" : "复制 PR"}
+                </button>
+                <button className="ctrl-btn" style={{ fontSize: 11.5 }} onClick={() => setPrPreview(null)}>
+                  收起
+                </button>
+              </div>
+            </div>
+            <pre className="json-well mono" style={{ maxHeight: 200 }}>
+              {prPreview.pr_description}
+            </pre>
+          </div>
+        )}
 
         {!dev ? (
           <div style={{ color: "var(--ink-muted)", fontSize: 13, padding: "12px 0" }}>

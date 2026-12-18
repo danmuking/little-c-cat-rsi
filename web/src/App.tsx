@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ControlView } from "./components/ControlView";
 import { EvolutionChronometer } from "./components/EvolutionChronometer";
+import { OnboardModal } from "./components/OnboardModal";
 import { OverviewView } from "./components/OverviewView";
 import { RoundDrawer } from "./components/RoundDrawer";
 import { RoundsView } from "./components/RoundsView";
+import { RunControlBar } from "./components/RunControlBar";
 import { SlicesView } from "./components/SlicesView";
 import { TrendsView } from "./components/TrendsView";
 import {
@@ -28,8 +30,10 @@ import {
 } from "./icons";
 import {
   PIPELINE_STAGES,
+  type AdapterSummary,
   type CheckpointInfo,
   type InterventionsPayload,
+  type JobStatusPayload,
   type OverviewData,
   type RegressionPayload,
   type RoundDetailPayload,
@@ -74,6 +78,10 @@ export default function App() {
     vetoed_rounds: {},
     mutable_paths: [],
   });
+  const [adapters, setAdapters] = useState<AdapterSummary[]>([]);
+  const [job, setJob] = useState<JobStatusPayload | null>(null);
+  const [onboardOpen, setOnboardOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [decisionFilter, setDecisionFilter] = useState<string>("");
   const [drawerDetail, setDrawerDetail] = useState<RoundDetailPayload | null>(null);
@@ -109,7 +117,7 @@ export default function App() {
 
     setRefreshing(true);
     try {
-      const [ov, rd, tr, sl, reg, hitl] = await Promise.all([
+      const [ov, rd, tr, sl, reg, hitl, ads, jst] = await Promise.all([
         fetch("/api/overview").then((r) => {
           if (!r.ok) throw new Error("overview failed");
           return r.json();
@@ -119,6 +127,8 @@ export default function App() {
         fetch("/api/slices").then((r) => r.json()),
         fetch("/api/regression").then((r) => (r.ok ? r.json() : null)),
         fetch("/api/interventions").then((r) => (r.ok ? r.json() : null)),
+        fetch("/api/adapters").then((r) => (r.ok ? r.json() : null)),
+        fetch("/api/job/status").then((r) => (r.ok ? r.json() : null)),
       ]);
       setOverview(ov);
       setRounds(rd.records || []);
@@ -127,6 +137,8 @@ export default function App() {
       setSlices(sl.groups || []);
       if (reg) setRegression(reg);
       if (hitl) setInterventions(hitl);
+      if (ads?.adapters) setAdapters(ads.adapters);
+      if (jst) setJob(jst);
       setLastSync(new Date().toLocaleTimeString());
     } catch {
       setSseState("offline");
@@ -266,6 +278,65 @@ export default function App() {
     loadAll();
   };
 
+  const notify = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 4000);
+  };
+
+  const handleSelectAdapter = async (path: string) => {
+    const resp = await fetch("/api/adapters/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      notify(err.detail || "切换项目失败");
+      return;
+    }
+    setDrawerDetail(null);
+    await loadAll();
+    notify("已切换评测项目");
+  };
+
+  const handleRunBaseline = async () => {
+    const resp = await fetch("/api/job/baseline", { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok) {
+      notify(data.detail || "启动基线失败");
+      return;
+    }
+    setJob(data);
+    notify("已启动基线评测");
+  };
+
+  const handleStartRun = async (opts: { rounds: number; algo: string; maxCostUsd: number }) => {
+    const resp = await fetch("/api/job/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        rounds: opts.rounds,
+        algo: opts.algo,
+        max_cost_usd: opts.maxCostUsd,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      notify(data.detail || "启动演进失败");
+      return;
+    }
+    setJob(data);
+    notify(`已启动演进（${opts.algo}，目标 ${opts.rounds} 轮）`);
+  };
+
+  const handleStopJob = async () => {
+    const resp = await fetch("/api/job/stop", { method: "POST" });
+    if (resp.ok) {
+      setJob(await resp.json());
+      notify("已发送停止信号，已完成轮次已安全落盘");
+    }
+  };
+
   const primary = overview?.primary_metric ?? "score";
   const hasNoData = !demoMode && overview && overview.total_rounds === 0 && rounds.length <= 1;
 
@@ -291,7 +362,23 @@ export default function App() {
           <div>
             <div className="rail-title-group">
               <h1 className="rail-title">little-c-cat-rsi 演进观测台</h1>
-              <span className="adapter-tag mono">{overview?.adapter ?? "连接中"}</span>
+              {!demoMode && adapters.length > 0 ? (
+                <select
+                  className="adapter-select mono"
+                  value={adapters.find((a) => a.active)?.path ?? ""}
+                  disabled={Boolean(job?.running)}
+                  onChange={(e) => handleSelectAdapter(e.target.value)}
+                  title="切换评测项目"
+                >
+                  {adapters.map((a) => (
+                    <option key={a.path} value={a.path}>
+                      {a.name} ({a.algo})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="adapter-tag mono">{overview?.adapter ?? "连接中"}</span>
+              )}
             </div>
             <div className="rail-meta">
               <span>主指标 <code style={{ color: "var(--ink-primary)" }}>{primary}</code></span>
@@ -312,6 +399,10 @@ export default function App() {
               {sseState === "live" ? "实时同步中" : sseState === "connecting" ? "正在连接" : "接口离线"}
             </span>
           )}
+
+          <button className="action-primary" style={{ padding: "6px 12px" }} onClick={() => setOnboardOpen(true)}>
+            新建评测
+          </button>
 
           <button
             className={`ctrl-btn ${demoMode ? "is-active" : ""}`}
@@ -350,6 +441,21 @@ export default function App() {
         onToggleSim={() => setSimRunning((v) => !v)}
         onStepSim={() => setSimStageIdx((prev) => (prev + 1) % PIPELINE_STAGES.length)}
         onInspectRound={inspectRound}
+      />
+
+      {toastMsg && (
+        <div className="directive-ok" style={{ marginTop: 14 }}>
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Browser-Native Job Execution Control Bar */}
+      <RunControlBar
+        job={job}
+        demoMode={demoMode}
+        onRunBaseline={handleRunBaseline}
+        onStartRun={handleStartRun}
+        onStopJob={handleStopJob}
       />
 
       {/* Index Navigation Strip */}
@@ -436,6 +542,7 @@ export default function App() {
       {tab === "control" && (
         <ControlView
           adapterName={overview?.adapter ?? "adapter"}
+          demoMode={demoMode}
           regression={regression}
           interventions={interventions}
           onToggleLock={handleToggleLock}
@@ -443,6 +550,20 @@ export default function App() {
           onDeleteRule={handleDeleteRule}
         />
       )}
+
+      <OnboardModal
+        open={onboardOpen}
+        demoMode={demoMode}
+        onClose={() => setOnboardOpen(false)}
+        onCreated={(summary) => {
+          const name = String(summary.adapter_name ?? "new_adapter");
+          const total = Number(summary.total_cases ?? 0);
+          const dev = Number(summary.dev_count ?? 0);
+          const ho = Number(summary.holdout_count ?? 0);
+          notify(`已创建并切换到 ${name}（共 ${total} 条：dev ${dev} / holdout ${ho}）`);
+          if (!demoMode) loadAll();
+        }}
+      />
 
       <RoundDrawer
         detail={drawerDetail}
