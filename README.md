@@ -1,7 +1,25 @@
+<div align="center">
+
 # little-c-cat-rsi
 
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![version 0.1.0](https://img.shields.io/badge/version-0.1.0-555555)](pyproject.toml)
+Business-agnostic control plane for recursive self-improvement.
+
+[![GitHub stars](https://img.shields.io/github/stars/danmuking/little-c-cat-rsi)](https://github.com/danmuking/little-c-cat-rsi/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/danmuking/little-c-cat-rsi)](https://github.com/danmuking/little-c-cat-rsi/forks)
+[![GitHub watchers](https://img.shields.io/github/watchers/danmuking/little-c-cat-rsi)](https://github.com/danmuking/little-c-cat-rsi/watchers)
+[![Last commit](https://img.shields.io/github/last-commit/danmuking/little-c-cat-rsi)](https://github.com/danmuking/little-c-cat-rsi/commits/main)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](https://github.com/danmuking/little-c-cat-rsi/blob/main/pyproject.toml)
+[![Repo size](https://img.shields.io/github/repo-size/danmuking/little-c-cat-rsi)](https://github.com/danmuking/little-c-cat-rsi)
+
+<a href="https://www.star-history.com/#danmuking/little-c-cat-rsi&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=danmuking/little-c-cat-rsi&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=danmuking/little-c-cat-rsi&type=Date" />
+    <img alt="Star history of danmuking/little-c-cat-rsi" src="https://api.star-history.com/svg?repos=danmuking/little-c-cat-rsi&type=Date" />
+  </picture>
+</a>
+
+</div>
 
 Business-agnostic control plane for **recursive self-improvement (RSI)**. An adapter declares how an artifact runs, which files may change, and how a frozen evaluator scores it. The control plane then versions each candidate, runs it in an isolated sandbox, accepts a change only when the dev gate and the holdout gate both pass, and writes a replayable ledger.
 
