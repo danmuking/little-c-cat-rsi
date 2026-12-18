@@ -725,7 +725,14 @@ def create_dashboard_app(
 
         return StreamingResponse(_event_gen(), media_type="text/event-stream")
 
-    dist = web_dist_dir or (Path(__file__).resolve().parents[4] / "web" / "dist")
+    if web_dist_dir is not None:
+        dist = web_dist_dir
+    else:
+        here = Path(__file__).resolve()
+        dist = next(
+            (p / "web" / "dist" for p in here.parents if (p / "web" / "dist").is_dir()),
+            here.parents[5] / "web" / "dist",
+        )
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=str(dist), html=True), name="static")
     else:
