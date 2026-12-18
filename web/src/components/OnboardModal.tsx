@@ -22,6 +22,7 @@ export const OnboardModal: React.FC<Props> = ({ open, demoMode, onClose, onCreat
   const [contentText, setContentText] = useState("");
   const [scorerKind, setScorerKind] = useState("json_schema");
   const [algo, setAlgo] = useState("hyperband");
+  const [improverKind, setImproverKind] = useState("antigravity");
   const [artifactKind, setArtifactKind] = useState("prompt");
   const [redactPii, setRedactPii] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -73,6 +74,7 @@ export const OnboardModal: React.FC<Props> = ({ open, demoMode, onClose, onCreat
           content_text: contentText,
           scorer_kind: scorerKind,
           algo,
+          improver_kind: improverKind,
           artifact_kind: artifactKind,
           redact_pii: redactPii,
         }),
@@ -168,6 +170,24 @@ export const OnboardModal: React.FC<Props> = ({ open, demoMode, onClose, onCreat
                 <option value="gepa">gepa（Pareto 前沿 + 反思交叉）</option>
                 <option value="harness2">harness2（并行探测 + 对比合成）</option>
                 <option value="hill_climb">hill_climb（单路严格爬山）</option>
+              </select>
+            </label>
+
+            <label className="form-field">
+              <span className="cell-label">驱动 Agent（Improver）</span>
+              <select
+                className="field-input mono"
+                value={improverKind}
+                onChange={(e) => setImproverKind(e.target.value)}
+              >
+                <option value="antigravity">Antigravity CLI (agy)</option>
+                <option value="claude_code">Claude Code (claude)</option>
+                <option value="codex">OpenAI Codex CLI (codex)</option>
+                <option value="cursor">Cursor Agent CLI (cursor-agent)</option>
+                <option value="gemini_cli">Google Gemini CLI (gemini)</option>
+                <option value="opencode">OpenCode CLI (opencode)</option>
+                <option value="aider">Aider CLI (aider)</option>
+                <option value="piagent">Pi Agent (OpenAI-compat)</option>
               </select>
             </label>
           </div>

@@ -19,7 +19,20 @@ _ACCEPT_IF_RE = re.compile(
 class ImproverSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["mock", "antigravity", "piagent"] = "antigravity"
+    kind: Literal[
+        "mock",
+        "antigravity",
+        "piagent",
+        "claude_code",
+        "claude",
+        "codex",
+        "cursor",
+        "gemini_cli",
+        "gemini",
+        "opencode",
+        "aider",
+        "command",
+    ] = "antigravity"
     command: str | None = None
     model: str | None = None
     effort: str | None = None

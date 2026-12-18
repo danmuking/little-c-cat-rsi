@@ -57,6 +57,7 @@ class _OnboardPayload(BaseModel):
     content_text: str
     scorer_kind: str = "exact_match"
     algo: str = "hyperband"
+    improver_kind: str = "antigravity"
     artifact_kind: str = "code"
     redact_pii: bool = True
 
@@ -227,6 +228,7 @@ def create_dashboard_app(
                     adapter_name=clean_name,
                     scorer_kind=body.scorer_kind,
                     algo=body.algo,
+                    improver_kind=body.improver_kind,
                     artifact_kind=body.artifact_kind,
                     redact_pii=body.redact_pii,
                 )
@@ -245,6 +247,12 @@ def create_dashboard_app(
             "pii_redactions": summary.pii_redactions,
             "scorer_kind": summary.scorer_kind,
         }
+
+    @app.get("/api/improvers")
+    def api_list_improvers() -> dict[str, Any]:
+        from rsi.improver import SUPPORTED_IMPROVERS
+
+        return {"improvers": SUPPORTED_IMPROVERS}
 
     # ------------------------------------------------------------------
     # Background Execution Control (Baseline / Run / Stop / Logs)

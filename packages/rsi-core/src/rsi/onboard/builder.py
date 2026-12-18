@@ -230,6 +230,7 @@ def onboard_from_badcases(
     scorer_kind: str = "exact_match",
     scorer_config: dict[str, Any] | None = None,
     algo: str = "hyperband",
+    improver_kind: str = "antigravity",
     artifact_kind: str = "code",
     redact_pii: bool = True,
     train_ratio: float = 0.2,
@@ -345,7 +346,7 @@ def onboard_from_badcases(
             {
                 "adapter": name,
                 "algo": algo,
-                "improver": {"kind": "antigravity", "timeout": 300},
+                "improver": {"kind": improver_kind, "timeout": 300},
                 "budget": {
                     "rounds": 15,
                     "candidates_per_round": 1 if algo == "hill_climb" else 4,
