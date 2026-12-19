@@ -271,11 +271,12 @@ export const ConfigModal: React.FC<Props> = ({ open, demoMode, onClose, onSaved 
 
             <label className="form-field">
               <span className="cell-label">目标轮次 / 单轮超时 (s)</span>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                 <input
                   type="number"
                   min={1}
                   className="field-input mono"
+                  style={{ width: "100%", minWidth: 0 }}
                   value={rounds}
                   onChange={(e) => setRounds(Math.max(1, Number(e.target.value) || 1))}
                   title="rounds"
@@ -284,6 +285,7 @@ export const ConfigModal: React.FC<Props> = ({ open, demoMode, onClose, onSaved 
                   type="number"
                   min={10}
                   className="field-input mono"
+                  style={{ width: "100%", minWidth: 0 }}
                   value={timeout}
                   onChange={(e) => setTimeoutVal(Math.max(10, Number(e.target.value) || 300))}
                   title="timeout_s"
@@ -293,12 +295,13 @@ export const ConfigModal: React.FC<Props> = ({ open, demoMode, onClose, onSaved 
 
             <label className="form-field">
               <span className="cell-label">三维熔断：USD / Token / Wall(s)</span>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6 }}>
                 <input
                   type="number"
                   min={0}
                   step={1}
                   className="field-input mono"
+                  style={{ width: "100%", minWidth: 0 }}
                   value={maxCostUsd}
                   onChange={(e) => setMaxCostUsd(Math.max(0, Number(e.target.value) || 0))}
                   placeholder="USD"
@@ -308,6 +311,7 @@ export const ConfigModal: React.FC<Props> = ({ open, demoMode, onClose, onSaved 
                   type="number"
                   min={0}
                   className="field-input mono"
+                  style={{ width: "100%", minWidth: 0 }}
                   value={maxTokens}
                   onChange={(e) => setMaxTokens(e.target.value)}
                   placeholder="Tokens"
@@ -317,6 +321,7 @@ export const ConfigModal: React.FC<Props> = ({ open, demoMode, onClose, onSaved 
                   type="number"
                   min={0}
                   className="field-input mono"
+                  style={{ width: "100%", minWidth: 0 }}
                   value={maxWallSec}
                   onChange={(e) => setMaxWallSec(e.target.value)}
                   placeholder="Sec"

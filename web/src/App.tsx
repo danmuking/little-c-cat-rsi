@@ -4,11 +4,12 @@ import { ConfigModal } from "./components/ConfigModal";
 import { CopilotDrawer } from "./components/CopilotDrawer";
 import { EvolutionChronometer } from "./components/EvolutionChronometer";
 import { HostingView } from "./components/HostingView";
+import { LogsModal } from "./components/LogsModal";
 import { OnboardModal } from "./components/OnboardModal";
 import { OverviewView } from "./components/OverviewView";
 import { RoundDrawer } from "./components/RoundDrawer";
 import { RoundsView } from "./components/RoundsView";
-import { RunControlBar } from "./components/RunControlBar";
+import { RunModal } from "./components/RunModal";
 import { SlicesView } from "./components/SlicesView";
 import { TrendsView } from "./components/TrendsView";
 import {
@@ -50,10 +51,10 @@ import {
 } from "./types";
 
 const TABS: { key: TabKey; label: string; shortcut: string; Icon: React.FC<{ size?: number }> }[] = [
-  { key: "overview", label: "运转总览", shortcut: "1", Icon: IconActivity },
-  { key: "rounds", label: "轮次账本", shortcut: "2", Icon: IconLayers },
-  { key: "trends", label: "演化趋势", shortcut: "3", Icon: IconTrend },
-  { key: "slices", label: "能力切片", shortcut: "4", Icon: IconGrid },
+  { key: "overview", label: "总览", shortcut: "1", Icon: IconActivity },
+  { key: "rounds", label: "轮次", shortcut: "2", Icon: IconLayers },
+  { key: "trends", label: "趋势", shortcut: "3", Icon: IconTrend },
+  { key: "slices", label: "切片", shortcut: "4", Icon: IconGrid },
   { key: "control", label: "交付与干预", shortcut: "5", Icon: IconShield },
   { key: "hosting", label: "托管与回流", shortcut: "6", Icon: IconSpark },
 ];
@@ -90,6 +91,8 @@ export default function App() {
   const [feedback, setFeedback] = useState<FeedbackPayload>({ items: [], versions: [] });
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [runModalOpen, setRunModalOpen] = useState(false);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(true);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -421,28 +424,38 @@ export default function App() {
         </div>
 
         <div className="rail-controls">
-          {demoMode ? (
-            <span className="live-indicator is-demo">
-              <IconSpark size={13} />
-              演示数据
-            </span>
+          {job?.running ? (
+            <button
+              className="action-primary"
+              style={{ padding: "6px 12px" }}
+              onClick={() => setRunModalOpen(true)}
+            >
+              ● 运行中 · 管理
+            </button>
           ) : (
-            <span className={`live-indicator ${sseState === "live" ? "is-live" : ""}`}>
-              <span className="live-dot" />
-              {sseState === "live" ? "实时同步中" : sseState === "connecting" ? "正在连接" : "接口离线"}
-            </span>
+            <button
+              className="action-primary"
+              style={{ padding: "6px 12px" }}
+              onClick={() => setRunModalOpen(true)}
+            >
+              启动演进
+            </button>
           )}
 
-          <button className="action-primary" style={{ padding: "6px 12px" }} onClick={() => setOnboardOpen(true)}>
+          <button className="ctrl-btn" onClick={() => setOnboardOpen(true)}>
             新建评测
           </button>
 
+          <button className="ctrl-btn" onClick={() => setConfigOpen(true)}>
+            Agent & 配置
+          </button>
+
           <button
-            className={`ctrl-btn ${copilotOpen ? "is-active" : ""}`}
-            onClick={() => setCopilotOpen((v) => !v)}
+            className="ctrl-btn mono"
+            onClick={() => setLogsModalOpen(true)}
+            title="查看 SSE 实时运行日志"
           >
-            <IconSpark size={14} />
-            {copilotOpen ? "隐藏 Agent" : "展开 Agent"}
+            日志{job?.logs?.length ? ` (${job.logs.length})` : ""}
           </button>
 
           <button
@@ -451,59 +464,50 @@ export default function App() {
               setDrawerDetail(null);
               setDemoMode((v) => !v);
             }}
+            title="切换演示数据集"
           >
-            <IconSpark size={14} />
-            {demoMode ? "退出演示" : "加载演示数据"}
-          </button>
-
-          <button className="ctrl-btn" onClick={loadAll}>
-            <IconRefresh size={14} className={refreshing ? "spin" : ""} />
-            刷新
+            {demoMode ? "退出演示" : "演示"}
           </button>
 
           <button
             className="ctrl-btn"
+            style={{ padding: "6px 8px" }}
+            onClick={loadAll}
+            title={`手动刷新（最近同步 ${lastSync}）`}
+            aria-label="刷新"
+          >
+            <IconRefresh size={14} className={refreshing ? "spin" : ""} />
+          </button>
+
+          <button
+            className="ctrl-btn"
+            style={{ padding: "6px 8px" }}
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title={theme === "dark" ? "切换浅色主题" : "切换深色主题"}
+            aria-label="切换主题"
           >
             {theme === "dark" ? <IconSun size={14} /> : <IconMoon size={14} />}
-            {theme === "dark" ? "浅色蓝图" : "深色仪器"}
           </button>
+
+          {!copilotOpen && (
+            <button className="ctrl-btn is-active" onClick={() => setCopilotOpen(true)}>
+              <IconSpark size={14} />
+              Agent
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Centerpiece: Concentric Triple-Arc Chronometer + Live 8-Stage Phase Track */}
-      <EvolutionChronometer
-        overview={overview}
-        activeRound={activeRound}
-        latestRound={latestRound}
-        primaryMetric={primary}
-        demoMode={demoMode}
-        simRunning={simRunning}
-        onToggleSim={() => setSimRunning((v) => !v)}
-        onStepSim={() => setSimStageIdx((prev) => (prev + 1) % PIPELINE_STAGES.length)}
-        onInspectRound={inspectRound}
-      />
-
       {toastMsg && (
-        <div className="directive-ok" style={{ marginTop: 14 }}>
+        <div className="directive-ok" style={{ marginTop: 12 }}>
           <span>{toastMsg}</span>
         </div>
       )}
 
-      {/* Browser-Native Job Execution Control Bar */}
-      <RunControlBar
-        job={job}
-        demoMode={demoMode}
-        onOpenConfig={() => setConfigOpen(true)}
-        onRunBaseline={handleRunBaseline}
-        onStartRun={handleStartRun}
-        onStopJob={handleStopJob}
-      />
-
-      {/* Index Navigation Strip */}
+      {/* Clean Single-Row Navigation Strip */}
       <div className="nav-strip">
         <nav className="nav-tabs" role="tablist">
-          {TABS.map(({ key, label, shortcut, Icon }) => (
+          {TABS.map(({ key, label, Icon }) => (
             <button
               key={key}
               role="tab"
@@ -511,37 +515,86 @@ export default function App() {
               className={`nav-tab ${tab === key ? "is-active" : ""}`}
               onClick={() => setTab(key)}
             >
-              <Icon size={15} />
+              <Icon size={14} />
               <span>{label}</span>
-              <span className="keycap mono">{shortcut}</span>
             </button>
           ))}
         </nav>
 
-        <div className="shortcut-hint">
-          快捷键 <span className="keycap mono">1-6</span> 切换视图，
-          <span className="keycap mono">/</span> 搜索轮次，
-          <span className="keycap mono">Esc</span> 关闭抽屉
+        <div style={{ display: "flex", alignItems: "center", gap: 8, paddingBottom: 4 }}>
+          {demoMode ? (
+            <span className="live-indicator is-demo" style={{ padding: "3px 9px", fontSize: 11.5 }}>
+              演示数据
+            </span>
+          ) : (
+            <span
+              className={`live-indicator ${sseState === "live" ? "is-live" : ""}`}
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+            >
+              <span className="live-dot" />
+              {sseState === "live" ? "实时同步" : sseState === "connecting" ? "连接中" : "离线"}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Actionable Empty / Offline States */}
-      {hasNoData && (
-        <div className="empty-well">
-          <strong style={{ fontSize: 15 }}>当前 Adapter 尚未产生演进轮次</strong>
-          <div style={{ fontSize: 13, color: "var(--ink-secondary)", maxWidth: "72ch" }}>
-            在终端执行 <code>uv run rsi run --adapter &lt;dir&gt; --rounds 5</code> 启动演进，顶部 8 阶段轨道会通过 SSE 自动同步进度；或者加载演示数据预览完整仪表盘。
+      {/* Live 1-line running banner on non-overview tabs */}
+      {tab !== "overview" && job?.running && (
+        <div className="inline-running-strip">
+          <span className="mono">
+            正在后台执行 <strong>{job.kind}</strong> (PID {job.pid})
+            {activeRound?.stage ? ` · 当前阶段：${activeRound.stage}` : ""}
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="ctrl-btn" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => setLogsModalOpen(true)}>
+              实时日志
+            </button>
+            <button
+              className="ctrl-btn"
+              style={{ padding: "3px 8px", fontSize: 11.5, borderColor: "var(--signal-fault)", color: "var(--signal-fault)" }}
+              onClick={handleStopJob}
+            >
+              停止
+            </button>
           </div>
-          <button className="action-primary" onClick={() => setDemoMode(true)}>
-            <IconSpark size={14} />
-            加载演示数据
-          </button>
+        </div>
+      )}
+
+      {/* Compact Actionable Empty / Offline Strip */}
+      {hasNoData && (
+        <div
+          className="panel"
+          style={{
+            padding: "12px 16px",
+            marginBottom: 16,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <strong style={{ fontSize: 13.5 }}>当前项目尚无演进记录</strong>
+            <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginLeft: 10 }}>
+              可立即启动首轮演进，或载入演示数据预览完整 6 屏仪表盘。
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="ctrl-btn" onClick={() => setRunModalOpen(true)}>
+              启动演进 / 基线
+            </button>
+            <button className="action-primary" style={{ padding: "6px 12px" }} onClick={() => setDemoMode(true)}>
+              <IconSpark size={13} />
+              加载演示数据
+            </button>
+          </div>
         </div>
       )}
 
       {!overview && sseState === "offline" && !demoMode && (
         <div className="empty-well">
-          <strong style={{ fontSize: 15 }}>无法连接本地只读服务</strong>
+          <strong style={{ fontSize: 15 }}>无法连接本地服务</strong>
           <div style={{ fontSize: 13, color: "var(--ink-secondary)", maxWidth: "72ch" }}>
             请先运行 <code>uv run rsi serve --adapter examples/toy/log_parse</code> 启动后端接口，或先载入演示数据浏览界面。
           </div>
@@ -554,13 +607,26 @@ export default function App() {
 
       {/* Workspace Views */}
       {tab === "overview" && overview && (
-        <OverviewView
-          overview={overview}
-          rounds={rounds}
-          primaryMetric={primary}
-          onJumpDecision={handleJumpDecision}
-          onInspectRound={inspectRound}
-        />
+        <>
+          <EvolutionChronometer
+            overview={overview}
+            activeRound={activeRound}
+            latestRound={latestRound}
+            primaryMetric={primary}
+            demoMode={demoMode}
+            simRunning={simRunning}
+            onToggleSim={() => setSimRunning((v) => !v)}
+            onStepSim={() => setSimStageIdx((prev) => (prev + 1) % PIPELINE_STAGES.length)}
+            onInspectRound={inspectRound}
+          />
+          <OverviewView
+            overview={overview}
+            rounds={rounds}
+            primaryMetric={primary}
+            onJumpDecision={handleJumpDecision}
+            onInspectRound={inspectRound}
+          />
+        </>
       )}
 
       {tab === "rounds" && (
@@ -603,6 +669,25 @@ export default function App() {
           onNotify={notify}
         />
       )}
+
+      <RunModal
+        open={runModalOpen}
+        job={job}
+        demoMode={demoMode}
+        onClose={() => setRunModalOpen(false)}
+        onRunBaseline={handleRunBaseline}
+        onStartRun={handleStartRun}
+        onStopJob={handleStopJob}
+        onOpenConfig={() => setConfigOpen(true)}
+        onOpenLogs={() => setLogsModalOpen(true)}
+      />
+
+      <LogsModal
+        open={logsModalOpen}
+        job={job}
+        onClose={() => setLogsModalOpen(false)}
+        onStopJob={handleStopJob}
+      />
 
       <ConfigModal
         open={configOpen}

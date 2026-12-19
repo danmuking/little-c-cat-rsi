@@ -19,11 +19,27 @@ interface Props {
   onExecuted: (msg: string) => void;
 }
 
-const QUICK_PROMPTS = [
-  { label: "诊断演进瓶颈", text: "分析当前演进瓶颈和 Overseer 告警" },
-  { label: "发布冠军上线", text: "帮我发布当前冠军上线" },
-  { label: "合并回流 Badcase", text: "合并收件箱里的线上 Badcase 回流数据" },
-  { label: "添加业务约束", text: "添加约束：输出 JSON 禁止修改已有字段名" },
+const STARTER_CARDS = [
+  {
+    title: "诊断演进瓶颈",
+    desc: "读取能力切片与 Overseer 告警，定位最弱指标",
+    text: "分析当前演进瓶颈和 Overseer 告警",
+  },
+  {
+    title: "发布冠军上线",
+    desc: "将通过 Holdout 的冠军发布为托管推理版本",
+    text: "帮我发布当前冠军上线",
+  },
+  {
+    title: "合并回流 Badcase",
+    desc: "把线上收集的 Badcase 分层合入新数据集",
+    text: "合并收件箱里的线上 Badcase 回流数据",
+  },
+  {
+    title: "注入业务红线",
+    desc: "向后续所有演进轮次追加不可违反的约束规则",
+    text: "添加约束：输出 JSON 禁止修改已有字段名",
+  },
 ];
 
 export const CopilotDrawer: React.FC<Props> = ({
@@ -38,7 +54,7 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [turns, setTurns] = useState<ChatTurn[]>([
     {
       role: "assistant",
-      text: "欢迎来到 Agent 优先控制面。我已直接挂载当前项目的 MCP 工具层，你可以用自然语言让我诊断切片瓶颈、锁定核心文件、否决异常轮次、合并线上回流或发布托管版本（写操作前都会弹出确认卡）。",
+      text: "已接管当前项目的 MCP 工具层。你可以直接点击下方快捷卡片，或用自然语言让我诊断瓶颈、锁定文件、否决轮次、合并回流或发布托管版本（所有写操作执行前都会弹出确认卡）。",
     },
   ]);
   const [input, setInput] = useState("");
@@ -116,13 +132,16 @@ export const CopilotDrawer: React.FC<Props> = ({
     onExecuted(`Agent 已执行：${act.label}`);
   };
 
+  const isFresh = turns.length <= 1;
+
   return (
     <aside className="agent-dock" aria-label="RSI Agent 主控台">
       <div className="agent-dock-header">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span className="live-dot" style={{ background: "var(--signal-active)" }} />
           <IconSpark size={15} />
-          <strong style={{ fontSize: 14 }}>RSI Agent 主控台</strong>
+          <strong style={{ fontSize: 14 }}>RSI Agent</strong>
+          <span className="pill mono" style={{ fontSize: 10.5, padding: "1px 6px" }}>MCP</span>
         </div>
         <button className="ctrl-btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="收起右侧 Agent 面板">
           <IconClose size={13} />
@@ -131,19 +150,12 @@ export const CopilotDrawer: React.FC<Props> = ({
       </div>
 
       <div className="agent-dock-context mono">
-        <span className="pill" style={{ fontSize: 11 }}>{adapterName || "未连接"}</span>
-        <span className="pill" style={{ fontSize: 11 }}>冠军 {championRound || "—"}</span>
-        <span className={`pill ${jobRunning ? "promote" : ""}`} style={{ fontSize: 11 }}>
-          {jobRunning ? "演进运行中" : demoMode ? "演示模式" : "MCP 就绪"}
+        <span>{adapterName || "未连接"}</span>
+        <span style={{ opacity: 0.4 }}>·</span>
+        <span>冠军 {championRound || "—"}</span>
+        <span style={{ marginLeft: "auto", color: jobRunning ? "var(--signal-active)" : "var(--ink-muted)" }}>
+          {jobRunning ? "● 运行中" : demoMode ? "演示" : "就绪"}
         </span>
-      </div>
-
-      <div className="agent-dock-prompts">
-        {QUICK_PROMPTS.map((qp) => (
-          <button key={qp.label} className="filter-chip" style={{ fontSize: 11.5 }} onClick={() => sendMessage(qp.text)}>
-            {qp.label}
-          </button>
-        ))}
       </div>
 
       <div className="agent-dock-messages" ref={scrollRef}>
@@ -164,7 +176,7 @@ export const CopilotDrawer: React.FC<Props> = ({
 
             {t.traces && t.traces.length > 0 && (
               <div className="mono" style={{ marginTop: 8, fontSize: 10.5, color: "var(--ink-muted)" }}>
-                MCP 调用：{t.traces.map((tr) => `${tr.tool}(${tr.summary})`).join(" · ")}
+                MCP：{t.traces.map((tr) => `${tr.tool}(${tr.summary})`).join(" · ")}
               </div>
             )}
 
@@ -189,12 +201,34 @@ export const CopilotDrawer: React.FC<Props> = ({
             )}
           </div>
         ))}
+
+        {isFresh && (
+          <div className="agent-action-grid">
+            {STARTER_CARDS.map((card) => (
+              <button key={card.title} type="button" className="agent-action-card" onClick={() => sendMessage(card.text)}>
+                <span className="agent-action-title">{card.title}</span>
+                <span className="agent-action-desc">{card.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {sending && (
           <div className="panel-note mono" style={{ fontSize: 11.5 }}>
             正在调用 MCP 工具分析中...
           </div>
         )}
       </div>
+
+      {!isFresh && (
+        <div className="agent-dock-prompts" style={{ borderTop: "1px solid var(--rule)", borderBottom: "none" }}>
+          {STARTER_CARDS.map((c) => (
+            <button key={c.title} className="filter-chip" style={{ fontSize: 11 }} onClick={() => sendMessage(c.text)}>
+              {c.title}
+            </button>
+          ))}
+        </div>
+      )}
 
       <form
         className="agent-dock-composer"
@@ -206,7 +240,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         <input
           className="field-input"
           style={{ flex: 1, minWidth: 0 }}
-          placeholder="直接下达指令：分析瓶颈 / 锁定文件 / 发布上线..."
+          placeholder="输入自然语言指令，例如：分析瓶颈 / 锁定文件..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />

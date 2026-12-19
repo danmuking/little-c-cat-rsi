@@ -265,33 +265,27 @@ export const EvolutionChronometer: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 8-Stage Circular Phase Rail */}
-        <div className="phase-rail" role="list" aria-label="8 阶段执行轨道">
+        {/* 8-Stage Precision 4x2 Grid */}
+        <div className="phase-grid" role="list" aria-label="8 阶段执行轨道">
           {PIPELINE_STAGES.map((st, idx) => {
             const state = stages[idx];
-            const prevDone = idx > 0 && (stages[idx - 1] === "done" || stages[idx - 1] === "active");
             const isInspected = inspectedStageIdx === idx;
             return (
-              <React.Fragment key={st.key}>
-                {idx > 0 && (
-                  <div
-                    className={`phase-link ${prevDone ? "is-lit" : ""} ${state === "active" ? "is-flowing" : ""}`}
-                    aria-hidden="true"
-                  />
-                )}
-                <button
-                  type="button"
-                  role="listitem"
-                  className={`phase-node is-${state} ${isInspected ? "is-inspected" : ""}`}
-                  onClick={() => setInspectedStageIdx(idx === inspectedStageIdx ? null : idx)}
-                >
-                  <span className="phase-circle mono">
-                    {state === "done" ? "✓" : state === "blocked" ? "✕" : idx + 1}
-                  </span>
-                  <span className="phase-name">{st.label}</span>
-                  <span className="phase-env">{st.env}</span>
-                </button>
-              </React.Fragment>
+              <button
+                key={st.key}
+                type="button"
+                role="listitem"
+                className={`phase-tile is-${state} ${isInspected ? "is-inspected" : ""}`}
+                onClick={() => setInspectedStageIdx(idx === inspectedStageIdx ? null : idx)}
+              >
+                <span className="phase-tile-num mono">
+                  {state === "done" ? "✓" : state === "blocked" ? "✕" : idx + 1}
+                </span>
+                <span className="phase-tile-text">
+                  <span className="phase-tile-name">{st.label}</span>
+                  <span className="phase-tile-env">{st.env}</span>
+                </span>
+              </button>
             );
           })}
         </div>
