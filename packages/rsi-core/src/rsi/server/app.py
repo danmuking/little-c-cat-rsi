@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from rsi.contract import ScoreReportModel, load_adapter, load_evolve
 from rsi.copilot import RsiCopilot
@@ -123,6 +123,7 @@ class _McpCallPayload(BaseModel):
 
 class _CopilotChatPayload(BaseModel):
     message: str
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class _CopilotExecutePayload(BaseModel):
@@ -734,11 +735,17 @@ def create_dashboard_app(
         except (KeyError, ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/copilot/status")
+    def api_copilot_status() -> dict[str, Any]:
+        ad_dir, _, _, st = _ctx()
+        reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
+        return RsiCopilot(reg).status()
+
     @app.post("/api/copilot/chat")
     def api_copilot_chat(body: _CopilotChatPayload) -> dict[str, Any]:
         ad_dir, _, _, st = _ctx()
         reg = RsiToolRegistry(ad_dir, state_dir=st, job_manager=job_mgr)
-        return RsiCopilot(reg).chat(body.message)
+        return RsiCopilot(reg).chat(body.message, history=body.history)
 
     @app.post("/api/copilot/execute")
     def api_copilot_execute(body: _CopilotExecutePayload) -> dict[str, Any]:

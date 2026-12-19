@@ -418,7 +418,95 @@ class RsiToolRegistry:
             )
         )
 
+        def _list_improvers(_args: dict[str, Any]) -> dict[str, Any]:
+            from rsi.improver import detect_available_improvers
+
+            items = detect_available_improvers()
+            ready = [i["kind"] for i in items if i["available"]]
+            return {"ready": ready, "improvers": items}
+
+        self._register(
+            ToolDef(
+                name="rsi_list_improvers",
+                description="Probe local PATH to list all 10 supported CLI coding agents and which ones are currently installed.",
+                risk="read",
+                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                handler=_list_improvers,
+            )
+        )
+
+        def _update_config(args: dict[str, Any]) -> dict[str, Any]:
+            import yaml
+            from rsi.contract import EvolveConfig
+
+            evolve_path = self.adapter_dir / "evolve.yaml"
+            raw = yaml.safe_load(evolve_path.read_text(encoding="utf-8"))
+            if args.get("algo"):
+                raw["algo"] = str(args["algo"])
+            imp = dict(raw.get("improver") or {})
+            if args.get("improver_kind"):
+                imp["kind"] = str(args["improver_kind"])
+            if args.get("model") is not None:
+                imp["model"] = str(args["model"]).strip() or None
+            raw["improver"] = imp
+            bud = dict(raw.get("budget") or {})
+            if args.get("rounds") is not None:
+                bud["rounds"] = int(args["rounds"])
+            if args.get("max_cost_usd") is not None:
+                bud["max_cost_usd"] = float(args["max_cost_usd"])
+            if raw.get("algo") == "hill_climb":
+                bud["candidates_per_round"] = 1
+            raw["budget"] = bud
+            validated = EvolveConfig.model_validate(raw)
+            tmp = evolve_path.with_suffix(".yaml.tmp")
+            tmp.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            tmp.replace(evolve_path)
+            return {
+                "algo": validated.algo,
+                "improver_kind": validated.improver.kind,
+                "model": validated.improver.model,
+                "rounds": validated.budget.rounds,
+                "max_cost_usd": validated.budget.max_cost_usd,
+            }
+
+        self._register(
+            ToolDef(
+                name="rsi_update_config",
+                description="Update evolve.yaml settings (algo, improver_kind, model, rounds, max_cost_usd) with schema validation.",
+                risk="write",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "algo": {"type": "string"},
+                        "improver_kind": {"type": "string"},
+                        "model": {"type": "string"},
+                        "rounds": {"type": "integer"},
+                        "max_cost_usd": {"type": "number"},
+                    },
+                },
+                handler=_update_config,
+            )
+        )
+
         if self.job_manager is not None:
+            def _run_baseline(_args: dict[str, Any]) -> dict[str, Any]:
+                return self.job_manager.start(
+                    kind="baseline",
+                    adapter_dir=self.adapter_dir,
+                    state_dir=self.state_dir,
+                    extra_args=[],
+                )
+
+            self._register(
+                ToolDef(
+                    name="rsi_run_baseline",
+                    description="Run baseline dev and holdout evaluation on the seed artifact.",
+                    risk="write",
+                    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                    handler=_run_baseline,
+                )
+            )
+
             def _start_run(args: dict[str, Any]) -> dict[str, Any]:
                 rounds = max(1, int(args.get("rounds", 3)))
                 return self.job_manager.start(
@@ -438,5 +526,18 @@ class RsiToolRegistry:
                         "properties": {"rounds": {"type": "integer", "default": 3}},
                     },
                     handler=_start_run,
+                )
+            )
+
+            def _stop_job(_args: dict[str, Any]) -> dict[str, Any]:
+                return self.job_manager.stop()
+
+            self._register(
+                ToolDef(
+                    name="rsi_stop_job",
+                    description="Stop the currently running background RSI baseline or evolution job.",
+                    risk="write",
+                    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+                    handler=_stop_job,
                 )
             )

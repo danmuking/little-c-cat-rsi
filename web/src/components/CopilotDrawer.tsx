@@ -9,6 +9,13 @@ interface ChatTurn {
   actions?: CopilotAction[];
 }
 
+interface CopilotStatus {
+  llm_connected: boolean;
+  model: string | null;
+  mode: string;
+  tool_count: number;
+}
+
 interface Props {
   open: boolean;
   demoMode: boolean;
@@ -26,14 +33,14 @@ const STARTER_CARDS = [
     text: "分析当前演进瓶颈和 Overseer 告警",
   },
   {
-    title: "发布冠军上线",
-    desc: "将通过 Holdout 的冠军发布为托管推理版本",
-    text: "帮我发布当前冠军上线",
+    title: "运行基线 / 演进",
+    desc: "对当前项目运行基线或启动后台演进轮次",
+    text: "帮我运行基线评测",
   },
   {
-    title: "合并回流 Badcase",
-    desc: "把线上收集的 Badcase 分层合入新数据集",
-    text: "合并收件箱里的线上 Badcase 回流数据",
+    title: "体检本机 Agent",
+    desc: "检查已安装的 Claude/Codex/Cursor 等 CLI",
+    text: "查看本机有哪些可用的 CLI Agent",
   },
   {
     title: "注入业务红线",
@@ -54,12 +61,24 @@ export const CopilotDrawer: React.FC<Props> = ({
   const [turns, setTurns] = useState<ChatTurn[]>([
     {
       role: "assistant",
-      text: "已接管当前项目的 MCP 工具层。你可以直接点击下方快捷卡片，或用自然语言让我诊断瓶颈、锁定文件、否决轮次、合并回流或发布托管版本（所有写操作执行前都会弹出确认卡）。",
+      text: "已接管当前项目的 MCP 工具层。你可以直接点击下方快捷卡片，或用自然语言让我诊断瓶颈、运行基线、切换算法/Agent、锁定文件或发布托管版本（所有写操作执行前都会弹出确认卡）。",
     },
   ]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [executedKeys, setExecutedKeys] = useState<Record<string, boolean>>({});
+  const [status, setStatus] = useState<CopilotStatus | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (demoMode) return;
+    fetch("/api/copilot/status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setStatus(d);
+      })
+      .catch(() => {});
+  }, [demoMode, adapterName]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -73,18 +92,47 @@ export const CopilotDrawer: React.FC<Props> = ({
     const q = text.trim();
     if (!q || sending) return;
     setInput("");
+    const historyPayload = turns.slice(-8).map((t) => ({ role: t.role, content: t.text }));
     setTurns((prev) => [...prev, { role: "user", text: q }]);
 
     if (demoMode) {
+      const lower = q.toLowerCase();
+      let reply =
+        "演示模式诊断：最弱切片为 `tool_recovery`（0.4600，7/13 失败），r-0007 曾触发作弊拦截。建议锁定核心规则文件或针对 `tool_recovery` 注入约束。";
+      let actions: CopilotAction[] | undefined;
+      if (lower.includes("发布") || lower.includes("上线")) {
+        reply = "演示模式：当前冠军 `r-0009` 已通过 Holdout 盲测（0.7420），可直接发布上线。";
+        actions = [
+          {
+            tool_name: "rsi_host_publish",
+            arguments: { note: "demo publish" },
+            label: "发布冠军 r-0009 上线（演示）",
+            summary: "演示确认卡片：退出演示模式后可真实发布至 /v1/chat/completions",
+          },
+        ];
+      } else if (lower.includes("约束") || lower.includes("红线")) {
+        reply = "演示模式：已解析业务约束规则，点击下方按钮可预览确认流程。";
+        actions = [
+          {
+            tool_name: "rsi_intervene_add_rule",
+            arguments: { text: q },
+            label: "注入业务约束（演示）",
+            summary: q,
+          },
+        ];
+      } else if (lower.includes("agent") || lower.includes("体检")) {
+        reply = "演示模式：已支持 Antigravity、Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Aider、Pi Agent 等 10 种驱动 Agent，退出演示模式后将实时扫描本机 PATH。";
+      }
       setTurns((prev) => [
         ...prev,
         {
           role: "assistant",
-          text: "当前处于演示模式：检测到最弱切片为 `tool_recovery`（0.4600，7/13 失败），且 r-0007 曾触发作弊告警。退出演示模式连接本地服务后，我可直接调用 MCP 工具为你执行诊断与控制操作。",
+          text: reply,
           traces: [
             { tool: "rsi_get_overview", summary: "demo: workbuddy_bench, r-0009" },
             { tool: "rsi_get_slices", summary: "8 groups, weakest=tool_recovery" },
           ],
+          actions,
         },
       ]);
       return;
@@ -95,9 +143,16 @@ export const CopilotDrawer: React.FC<Props> = ({
       const resp = await fetch("/api/copilot/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: q }),
+        body: JSON.stringify({ message: q, history: historyPayload }),
       });
       const data: CopilotReply = await resp.json();
+      if (!resp.ok) {
+        setTurns((prev) => [
+          ...prev,
+          { role: "assistant", text: `接口返回异常 (${resp.status})：${(data as unknown as { detail?: string }).detail || "请检查后端日志"}` },
+        ]);
+        return;
+      }
       setTurns((prev) => [
         ...prev,
         {
@@ -114,7 +169,13 @@ export const CopilotDrawer: React.FC<Props> = ({
     }
   };
 
-  const executeAction = async (act: CopilotAction) => {
+  const executeAction = async (act: CopilotAction, key: string) => {
+    if (demoMode) {
+      setExecutedKeys((prev) => ({ ...prev, [key]: true }));
+      setTurns((prev) => [...prev, { role: "assistant", text: `演示模式已模拟执行「${act.label}」。` }]);
+      onExecuted(`演示模式模拟：${act.label}`);
+      return;
+    }
     const resp = await fetch("/api/copilot/execute", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -125,6 +186,7 @@ export const CopilotDrawer: React.FC<Props> = ({
       setTurns((prev) => [...prev, { role: "assistant", text: `执行失败：${data.detail || "未知错误"}` }]);
       return;
     }
+    setExecutedKeys((prev) => ({ ...prev, [key]: true }));
     setTurns((prev) => [
       ...prev,
       { role: "assistant", text: `已执行「${act.label}」：\n${JSON.stringify(data.result, null, 2)}` },
@@ -141,7 +203,9 @@ export const CopilotDrawer: React.FC<Props> = ({
           <span className="live-dot" style={{ background: "var(--signal-active)" }} />
           <IconSpark size={15} />
           <strong style={{ fontSize: 14 }}>RSI Agent</strong>
-          <span className="pill mono" style={{ fontSize: 10.5, padding: "1px 6px" }}>MCP</span>
+          <span className="pill mono" style={{ fontSize: 10.5, padding: "1px 6px" }}>
+            {demoMode ? "DEMO" : status?.llm_connected ? `LLM · ${status.model}` : "MCP 规则"}
+          </span>
         </div>
         <button className="ctrl-btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="收起右侧 Agent 面板">
           <IconClose size={13} />
@@ -154,7 +218,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         <span style={{ opacity: 0.4 }}>·</span>
         <span>冠军 {championRound || "—"}</span>
         <span style={{ marginLeft: "auto", color: jobRunning ? "var(--signal-active)" : "var(--ink-muted)" }}>
-          {jobRunning ? "● 运行中" : demoMode ? "演示" : "就绪"}
+          {jobRunning ? "● 运行中" : demoMode ? "演示" : `${status?.tool_count ?? 14} 工具`}
         </span>
       </div>
 
@@ -182,21 +246,26 @@ export const CopilotDrawer: React.FC<Props> = ({
 
             {t.actions && t.actions.length > 0 && (
               <div className="directive-stack" style={{ marginTop: 8 }}>
-                {t.actions.map((act, aIdx) => (
-                  <div key={aIdx} className="directive-row">
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong style={{ fontSize: 12 }}>{act.label}</strong>
-                      <button
-                        className="action-primary"
-                        style={{ padding: "4px 10px", fontSize: 11.5 }}
-                        onClick={() => executeAction(act)}
-                      >
-                        确认执行
-                      </button>
+                {t.actions.map((act, aIdx) => {
+                  const key = `${idx}-${aIdx}-${act.tool_name}`;
+                  const done = Boolean(executedKeys[key]);
+                  return (
+                    <div key={key} className="directive-row">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong style={{ fontSize: 12 }}>{act.label}</strong>
+                        <button
+                          className={done ? "ctrl-btn" : "action-primary"}
+                          style={{ padding: "4px 10px", fontSize: 11.5 }}
+                          disabled={done}
+                          onClick={() => executeAction(act, key)}
+                        >
+                          {done ? "已执行 ✓" : "确认执行"}
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>{act.summary}</div>
                     </div>
-                    <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>{act.summary}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -215,7 +284,7 @@ export const CopilotDrawer: React.FC<Props> = ({
 
         {sending && (
           <div className="panel-note mono" style={{ fontSize: 11.5 }}>
-            正在调用 MCP 工具分析中...
+            正在调用 MCP 工具与模型分析中...
           </div>
         )}
       </div>
@@ -240,7 +309,7 @@ export const CopilotDrawer: React.FC<Props> = ({
         <input
           className="field-input"
           style={{ flex: 1, minWidth: 0 }}
-          placeholder="输入自然语言指令，例如：分析瓶颈 / 锁定文件..."
+          placeholder="输入指令：运行基线 / 切换 codex / 分析瓶颈..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
