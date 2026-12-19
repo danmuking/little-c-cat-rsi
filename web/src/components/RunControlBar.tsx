@@ -4,6 +4,7 @@ import type { JobStatusPayload } from "../types";
 interface Props {
   job: JobStatusPayload | null;
   demoMode: boolean;
+  onOpenConfig: () => void;
   onRunBaseline: () => void;
   onStartRun: (opts: { rounds: number; algo: string; maxCostUsd: number }) => void;
   onStopJob: () => void;
@@ -12,6 +13,7 @@ interface Props {
 export const RunControlBar: React.FC<Props> = ({
   job,
   demoMode,
+  onOpenConfig,
   onRunBaseline,
   onStartRun,
   onStopJob,
@@ -111,6 +113,16 @@ export const RunControlBar: React.FC<Props> = ({
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            className="ctrl-btn"
+            disabled={running}
+            onClick={onOpenConfig}
+            title="探测本机 CLI Agent 并实时修改 evolve.yaml"
+          >
+            Agent & 配置
+          </button>
 
           {logs.length > 0 && (
             <button

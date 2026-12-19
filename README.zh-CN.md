@@ -29,6 +29,7 @@
 ## 核心特性
 
 - **低门槛业务接入**：支持 Web 上传或 `rsi onboard` 一键导入 CSV/JSONL Badcase，自动完成 PII 隐私脱敏、按组分层切分 `train`/`dev`/`holdout`，内置 7 种零依赖打分器（`exact_match`、`contains`、`token_f1`、`json_schema`、`regex`、`unit_test`、`llm_judge`）。
+- **10 种主流 Coding Agent**：原生支持 **Antigravity**（`agy`）、**Claude Code**（`claude`）、**OpenAI Codex**（`codex`）、**Cursor**（`cursor-agent`）、**Gemini CLI**（`gemini`）、**OpenCode**、**Aider**、**Pi Agent** 及通用 `command` 模板，支持浏览器内一键环境体检与热切换。
 - **6 种可插拔进化算法**：内置 `hill_climb`、`harness2`（并行 Propose-Probe-Compose + `EXPERIENCE.md`）、`gepa`（Pareto 前沿 + 互补交叉）、`successive_halving`、`hyperband`（[arXiv:1603.06560](https://arxiv.org/abs/1603.06560)）与 `map_elites`（多岛屿质量-多样性，[arXiv:1504.04909](https://arxiv.org/abs/1504.04909)），可选配 **ACE Playbook 长期记忆**（[arXiv:2510.04618](https://arxiv.org/abs/2510.04618)）。
 - **多目标硬约束与防作弊护栏**：支持延迟/格式/安全硬约束（`gate.constraints`）、无网 Docker 沙箱（`--network none`）、宿主机 `PolicyProxyServer` 网络策略代理，以及 `diff_guard` Reward Hacking 拦截。
 - **成本与可靠性治理**：金额 / Token / 时长三维预算熔断、内容寻址评测缓存（`CachedRunner`），以及 SQLite WAL + JSONL 断点续跑。

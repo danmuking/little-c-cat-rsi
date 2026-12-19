@@ -29,6 +29,7 @@
 ## 主な機能
 
 - **低コストな業務導入**：Web UI または `rsi onboard` から CSV/JSONL の Badcase を取り込み、PII 自動マスキング・層化 `train`/`dev`/`holdout` 分割・7種のゼロ依存スコアラー（`exact_match`, `contains`, `token_f1`, `json_schema`, `regex`, `unit_test`, `llm_judge`）を自動構成。
+- **10 種類の主流 Coding Agent 対応**：**Antigravity** (`agy`)、**Claude Code** (`claude`)、**OpenAI Codex** (`codex`)、**Cursor** (`cursor-agent`)、**Gemini CLI** (`gemini`)、**OpenCode**、**Aider**、**Pi Agent** および汎用 `command` テンプレートをネイティブ統合。ブラウザ上で CLI 導入状態の自動検知と設定切り替えが可能。
 - **6 種類のプラグイン型進化アルゴリズム**：`hill_climb`、`harness2`（並列 Propose-Probe-Compose + `EXPERIENCE.md`）、`gepa`（パレート最適プール + 交叉）、`successive_halving`、`hyperband`（[arXiv:1603.06560](https://arxiv.org/abs/1603.06560)）、`map_elites`（マルチアイランド QD、[arXiv:1504.04909](https://arxiv.org/abs/1504.04909)）を搭載。オプションで **ACE Playbook メモリ**（[arXiv:2510.04618](https://arxiv.org/abs/2510.04618)）にも対応。
 - **多目的ハード制約と不正防止ガードレール**：レイテンシ・形式・安全性のハード制約（`gate.constraints`）、オフライン Docker サンドボックス（`--network none`）、ホスト側 `PolicyProxyServer`、`diff_guard` による Reward Hacking 検知。
 - **コスト・信頼性ガバナンス**：コスト / Token / 実行時間の3次元サーキットブレーカー、コンテンツアドレス型評価キャッシュ、SQLite WAL + JSONL によるクラッシュ耐性チェックポイント。

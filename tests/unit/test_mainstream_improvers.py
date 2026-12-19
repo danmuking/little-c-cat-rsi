@@ -245,3 +245,61 @@ def test_onboard_writes_selected_improver_kind(tmp_path: Path) -> None:
     assert evolve_cfg.improver.kind == "codex"
     assert any(item["kind"] == "cursor" for item in SUPPORTED_IMPROVERS)
     assert any(item["kind"] == "codex" for item in SUPPORTED_IMPROVERS)
+
+
+def test_detect_available_improvers_and_config_api(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from rsi.improver import detect_available_improvers
+    from rsi.server import create_dashboard_app
+
+    probed = detect_available_improvers()
+    kinds = {item["kind"]: item for item in probed}
+    assert "cursor" in kinds and "codex" in kinds and "claude_code" in kinds
+    assert kinds["mock"]["available"] is True
+    assert kinds["command"]["available"] is True
+
+    src = tmp_path / "cases.jsonl"
+    src.write_text(
+        "\n".join(
+            json.dumps({"case_id": f"c-{i}", "group": "g1", "input": f"in {i}", "expected": f"out {i}"})
+            for i in range(6)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ad = tmp_path / "biz"
+    onboard_from_badcases(source_path=src, out_dir=ad, improver_kind="antigravity")
+
+    app = create_dashboard_app(ad)
+    client = TestClient(app)
+
+    imp_resp = client.get("/api/improvers")
+    assert imp_resp.status_code == 200
+    assert any(i["kind"] == "cursor" and "available" in i for i in imp_resp.json()["improvers"])
+
+    cfg_resp = client.get("/api/config")
+    assert cfg_resp.status_code == 200
+    assert cfg_resp.json()["improver"]["kind"] == "antigravity"
+
+    upd_resp = client.put(
+        "/api/config",
+        json={
+            "algo": "gepa",
+            "improver_kind": "cursor",
+            "improver_model": "sonnet-4",
+            "rounds": 8,
+            "max_cost_usd": 12.5,
+            "max_tokens": 50000,
+        },
+    )
+    assert upd_resp.status_code == 200
+    body = upd_resp.json()
+    assert body["algo"] == "gepa"
+    assert body["improver"]["kind"] == "cursor"
+    assert body["improver"]["model"] == "sonnet-4"
+    assert body["budget"]["rounds"] == 8
+    assert body["budget"]["max_tokens"] == 50000
+
+    # Invalid improver_kind should be rejected cleanly with HTTP 400
+    bad_resp = client.put("/api/config", json={"improver_kind": "nonexistent_agent"})
+    assert bad_resp.status_code == 400

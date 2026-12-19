@@ -29,6 +29,7 @@ Provide **how your artifact runs**, **which files may change (`mutable`)**, and 
 ## Highlights
 
 - **Zero-Friction Onboarding**: Import CSV/JSONL badcases via Web UI or `rsi onboard` with automatic PII redaction, stratified `train`/`dev`/`holdout` splits, and 7 built-in zero-dependency scorers (`exact_match`, `contains`, `token_f1`, `json_schema`, `regex`, `unit_test`, `llm_judge`).
+- **10 Mainstream Coding Agents**: Native headless integration for **Antigravity** (`agy`), **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **Cursor** (`cursor-agent`), **Gemini CLI** (`gemini`), **OpenCode**, **Aider**, **Pi Agent**, plus a generic `command` template — with live CLI availability probing & hot config in the browser.
 - **6 Pluggable Evolution Algorithms**: `hill_climb`, `harness2` (Propose-Probe-Compose + `EXPERIENCE.md`), `gepa` (Pareto frontier + crossover), `successive_halving`, `hyperband` ([arXiv:1603.06560](https://arxiv.org/abs/1603.06560)), and `map_elites` (multi-island QD, [arXiv:1504.04909](https://arxiv.org/abs/1504.04909)), plus optional **ACE Playbook Memory** ([arXiv:2510.04618](https://arxiv.org/abs/2510.04618)).
 - **Hard Constraints & Anti-Cheat Guardrails**: Multi-objective `gate.constraints` (latency, format, safety), offline Docker sandboxes (`--network none`), host-side `PolicyProxyServer`, and `diff_guard` reward-hacking defense.
 - **Cost & Reliability Governance**: Budget circuit breakers (`max_cost_usd` / `max_tokens` / `max_wall_seconds`), content-addressed eval cache, and crash-safe SQLite WAL + JSONL ledger.

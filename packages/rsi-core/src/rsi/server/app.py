@@ -68,6 +68,20 @@ class _RunJobPayload(BaseModel):
     max_cost_usd: float | None = None
 
 
+class _ConfigUpdatePayload(BaseModel):
+    algo: str | None = None
+    improver_kind: str | None = None
+    improver_command: str | None = None
+    improver_model: str | None = None
+    improver_effort: str | None = None
+    improver_timeout: int | None = None
+    rounds: int | None = None
+    max_cost_usd: float | None = None
+    max_tokens: int | None = None
+    max_wall_seconds: float | None = None
+    eval_cache: bool | None = None
+
+
 class _FeedbackIngestPayload(BaseModel):
     input: Any
     expected: Any
@@ -250,9 +264,78 @@ def create_dashboard_app(
 
     @app.get("/api/improvers")
     def api_list_improvers() -> dict[str, Any]:
-        from rsi.improver import SUPPORTED_IMPROVERS
+        from rsi.improver import detect_available_improvers
 
-        return {"improvers": SUPPORTED_IMPROVERS}
+        return {"improvers": detect_available_improvers()}
+
+    @app.get("/api/config")
+    def api_get_config() -> dict[str, Any]:
+        ad_dir, adapter, evolve, _ = _ctx()
+        return {
+            "adapter": adapter.name,
+            "adapter_dir": str(ad_dir),
+            "algo": evolve.algo,
+            "improver": evolve.improver.model_dump(),
+            "budget": evolve.budget.model_dump(),
+        }
+
+    @app.put("/api/config")
+    def api_update_config(body: _ConfigUpdatePayload) -> dict[str, Any]:
+        import yaml
+        from rsi.contract import EvolveConfig
+
+        if job_mgr.is_running():
+            raise HTTPException(status_code=409, detail="cannot update evolve.yaml while a job is running")
+        ad_dir, _, _, _ = _ctx()
+        evolve_path = ad_dir / "evolve.yaml"
+        raw = yaml.safe_load(evolve_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=500, detail="invalid evolve.yaml structure")
+
+        if body.algo is not None:
+            raw["algo"] = body.algo
+        imp = dict(raw.get("improver") or {})
+        if body.improver_kind is not None:
+            imp["kind"] = body.improver_kind
+        if body.improver_command is not None:
+            imp["command"] = body.improver_command.strip() or None
+        if body.improver_model is not None:
+            imp["model"] = body.improver_model.strip() or None
+        if body.improver_effort is not None:
+            imp["effort"] = body.improver_effort.strip() or None
+        if body.improver_timeout is not None:
+            imp["timeout"] = int(body.improver_timeout)
+        raw["improver"] = imp
+
+        bud = dict(raw.get("budget") or {})
+        if body.rounds is not None:
+            bud["rounds"] = int(body.rounds)
+        if body.max_cost_usd is not None:
+            bud["max_cost_usd"] = float(body.max_cost_usd)
+        if body.max_tokens is not None:
+            bud["max_tokens"] = int(body.max_tokens) if body.max_tokens > 0 else None
+        if body.max_wall_seconds is not None:
+            bud["max_wall_seconds"] = float(body.max_wall_seconds) if body.max_wall_seconds > 0 else None
+        if body.eval_cache is not None:
+            bud["eval_cache"] = bool(body.eval_cache)
+        if raw.get("algo") == "hill_climb":
+            bud["candidates_per_round"] = 1
+        raw["budget"] = bud
+
+        try:
+            validated = EvolveConfig.model_validate(raw)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        tmp = evolve_path.with_suffix(".yaml.tmp")
+        tmp.write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        tmp.replace(evolve_path)
+        return {
+            "ok": True,
+            "algo": validated.algo,
+            "improver": validated.improver.model_dump(),
+            "budget": validated.budget.model_dump(),
+        }
 
     # ------------------------------------------------------------------
     # Background Execution Control (Baseline / Run / Stop / Logs)
@@ -704,11 +787,23 @@ def create_dashboard_app(
         async def _event_gen():
             last_sig: tuple[Any, ...] | None = None
             while True:
-                ad_dir, _, _, _ = _ctx()
+                ad_dir, _, _, st = _ctx()
                 store, records = _get_records()
                 cps = store.list_checkpoints()
                 active = next((c for c in reversed(cps) if c["status"] != "done"), None)
                 jstat = job_mgr.status()
+                latest_trace: dict[str, Any] | None = None
+                trace_mtime = 0.0
+                if active and active.get("round_id"):
+                    tpath = st / "runs" / str(active["round_id"]) / "trace.jsonl"
+                    if tpath.is_file():
+                        trace_mtime = tpath.stat().st_mtime
+                        lines = [ln for ln in tpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                        if lines:
+                            try:
+                                latest_trace = json.loads(lines[-1])
+                            except json.JSONDecodeError:
+                                latest_trace = None
                 sig = (
                     str(ad_dir),
                     len(records),
@@ -717,6 +812,7 @@ def create_dashboard_app(
                     active["status"] if active else None,
                     jstat["running"],
                     len(jstat["logs"]),
+                    trace_mtime,
                 )
                 if sig != last_sig:
                     last_sig = sig
@@ -725,11 +821,14 @@ def create_dashboard_app(
                             "count": len(records),
                             "latest": records[-1].round if records else None,
                             "active_round": active,
+                            "latest_trace": latest_trace,
                             "job_running": jstat["running"],
+                            "job_logs_count": len(jstat["logs"]),
+                            "job_logs_tail": jstat["logs"][-25:],
                         }
                     )
                     yield f"data: {payload}\n\n"
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.4 if jstat["running"] else 1.2)
 
         return StreamingResponse(_event_gen(), media_type="text/event-stream")
 

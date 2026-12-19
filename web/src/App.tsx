@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ControlView } from "./components/ControlView";
+import { ConfigModal } from "./components/ConfigModal";
 import { CopilotDrawer } from "./components/CopilotDrawer";
 import { EvolutionChronometer } from "./components/EvolutionChronometer";
 import { HostingView } from "./components/HostingView";
@@ -88,6 +89,7 @@ export default function App() {
   const [hosted, setHosted] = useState<HostedListPayload>({ adapter: "", active_release: null, releases: [] });
   const [feedback, setFeedback] = useState<FeedbackPayload>({ items: [], versions: [] });
   const [onboardOpen, setOnboardOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -167,8 +169,24 @@ export default function App() {
     }
     const es = new EventSource("/api/stream");
     es.onopen = () => setSseState("live");
-    es.onmessage = () => {
+    es.onmessage = (evt) => {
       setSseState("live");
+      try {
+        const msg = JSON.parse(evt.data);
+        if (Array.isArray(msg.job_logs_tail)) {
+          setJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  running: Boolean(msg.job_running),
+                  logs: msg.job_logs_tail,
+                }
+              : prev
+          );
+        }
+      } catch {
+        // ignore malformed SSE chunk
+      }
       loadAll();
     };
     es.onerror = () => setSseState("offline");
@@ -471,6 +489,7 @@ export default function App() {
       <RunControlBar
         job={job}
         demoMode={demoMode}
+        onOpenConfig={() => setConfigOpen(true)}
         onRunBaseline={handleRunBaseline}
         onStartRun={handleStartRun}
         onStopJob={handleStopJob}
@@ -587,6 +606,16 @@ export default function App() {
         onExecuted={(msg) => {
           notify(msg);
           loadAll();
+        }}
+      />
+
+      <ConfigModal
+        open={configOpen}
+        demoMode={demoMode}
+        onClose={() => setConfigOpen(false)}
+        onSaved={(msg) => {
+          notify(msg);
+          if (!demoMode) loadAll();
         }}
       />
 
