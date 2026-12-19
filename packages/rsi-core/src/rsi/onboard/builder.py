@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import random
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -162,22 +163,31 @@ _BUILTIN_EVAL_SCRIPT = '''#!/usr/bin/env python3
 """Auto-generated zero-code evaluator powered by rsi_eval.scorers."""
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from rsi_eval import Case, CaseResult, FailureItem, JsonlCaseSet, evaluate_with_builtin_scorer, run
+from rsi_eval import Case, CaseResult, FailureItem, evaluate_with_builtin_scorer, run
 
 
 def main() -> None:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--candidate", required=True)
+    known, remaining = pre.parse_known_args()
+    candidate_dir = Path(known.candidate).resolve()
+
     scorer_cfg = json.loads((Path(__file__).resolve().parent / "scorer.json").read_text(encoding="utf-8"))
     kind = scorer_cfg["kind"]
     cfg = scorer_cfg.get("config", {})
+    entry_rel = scorer_cfg.get("entry_file", "solution.py")
 
-    def evaluator(case: Case, candidate_dir: Path) -> CaseResult:
-        entry = candidate_dir / scorer_cfg.get("entry_file", "solution.py")
+    def evaluator(case: Case) -> CaseResult:
+        entry = candidate_dir / entry_rel
+        if not entry.is_file():
+            entry = candidate_dir / "artifact" / entry_rel
         t0 = time.monotonic()
         if entry.suffix == ".py":
             proc = subprocess.run(
@@ -191,9 +201,6 @@ def main() -> None:
             elapsed_ms = (time.monotonic() - t0) * 1000.0
             if proc.returncode != 0:
                 return CaseResult(
-                    case_id=case.case_id,
-                    group=case.group,
-                    weight=case.weight,
                     scores={"score": 0.0, "format_valid": 0.0, "safety_pass": 1.0, "latency_ms": round(elapsed_ms, 2)},
                     failures=[FailureItem(field="runtime", kind="nonzero_exit", detail=proc.stderr[:200])],
                 )
@@ -207,14 +214,11 @@ def main() -> None:
         )
         scores.setdefault("latency_ms", round(elapsed_ms, 2))
         return CaseResult(
-            case_id=case.case_id,
-            group=case.group,
-            weight=case.weight,
             scores=scores,
             failures=failures,
         )
 
-    run(caseset_cls=JsonlCaseSet, evaluator=evaluator)
+    run(evaluator, argv=remaining)
 
 
 if __name__ == "__main__":
@@ -306,7 +310,7 @@ def onboard_from_badcases(
                     "runner": "external_harness",
                     "image": f"rsi-eval-{name}:2026.12.18",
                     "command": [
-                        "python3",
+                        sys.executable,
                         str(eval_script.resolve()),
                         "--candidate",
                         "{candidate}",
@@ -327,11 +331,12 @@ def onboard_from_badcases(
                 "manifest": "data/cases.jsonl",
                 "score": {
                     "primary": "score",
-                    "fields": ["score", "format_valid", "safety_pass"],
+                    "fields": ["score", "format_valid", "safety_pass", "latency_ms"],
                     "bounds": {
                         "score": [0.0, 1.0],
                         "format_valid": [0.0, 1.0],
                         "safety_pass": [0.0, 1.0],
+                        "latency_ms": [0.0, 600000.0],
                     },
                 },
                 "noise": {"repeats": 1, "sigma": 0.005},

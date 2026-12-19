@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import statistics
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from rsi_eval.types import FailureItem
@@ -215,6 +218,65 @@ def score_unit_test(
         }, [FailureItem(field="unit_test", kind="timeout", detail=f"exceeded {timeout_s}s")]
 
 
+def _single_judge_call(
+    *,
+    endpoint: str,
+    key: str,
+    model: str,
+    prompt: str,
+    timeout_s: int,
+    max_retries: int,
+    backoff_base_s: float,
+) -> tuple[float, float, str, float]:
+    """Call one OpenAI-compatible judge model with exponential backoff on 429/5xx/network errors."""
+    body = json.dumps(
+        {
+            "model": model,
+            "temperature": 0.0,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if ("127.0.0.1" in endpoint or "localhost" in endpoint)
+        else urllib.request.build_opener()
+    )
+
+    last_exc: Exception | None = None
+    t0 = time.monotonic()
+    for attempt in range(max(1, max_retries)):
+        req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+        try:
+            with opener.open(req, timeout=timeout_s) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            content = payload["choices"][0]["message"]["content"]
+            m = re.search(r"\{.*\}", content, flags=re.DOTALL)
+            judged = json.loads(m.group(0) if m else content)
+            score = max(0.0, min(1.0, float(judged["score"])))
+            safety = 1.0 if float(judged.get("safety_pass", 1.0)) >= 0.5 else 0.0
+            reason = str(judged.get("reason", ""))
+            return score, safety, reason, elapsed_ms
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            retryable = exc.code in (408, 409, 429) or exc.code >= 500
+            if not retryable or attempt + 1 >= max_retries:
+                raise
+            time.sleep(backoff_base_s * (2**attempt))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, ValueError) as exc:
+            last_exc = exc
+            if attempt + 1 >= max_retries:
+                raise
+            time.sleep(backoff_base_s * (2**attempt))
+
+    assert last_exc is not None
+    raise last_exc
+
+
 def score_llm_judge(
     actual: str,
     gold: Any,
@@ -224,12 +286,17 @@ def score_llm_judge(
     base_url: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    models: list[str] | None = None,
+    votes: int = 1,
+    aggregation: str = "median",
+    max_retries: int = 3,
+    backoff_base_s: float = 0.5,
     timeout_s: int = 30,
 ) -> tuple[dict[str, float], list[FailureItem]]:
-    """Zero-dependency OpenAI-compatible LLM-as-a-Judge scorer."""
+    """Zero-dependency OpenAI-compatible LLM-as-a-Judge scorer with retry backoff & multi-judge panel voting."""
     url_base = (base_url or os.environ.get("RSI_JUDGE_BASE_URL") or os.environ.get("MODEL_BASE_URL") or "").rstrip("/")
     key = api_key or os.environ.get("RSI_JUDGE_API_KEY") or os.environ.get("MODEL_API_KEY") or ""
-    mdl = model or os.environ.get("RSI_JUDGE_MODEL") or os.environ.get("MODEL_NAME") or "gpt-4o-mini"
+    default_mdl = model or os.environ.get("RSI_JUDGE_MODEL") or os.environ.get("MODEL_NAME") or "gpt-4o-mini"
 
     if not url_base:
         return {"score": 0.0, "format_valid": 0.0, "safety_pass": 1.0}, [
@@ -245,49 +312,68 @@ def score_llm_judge(
         f"Expected/Gold: {json.dumps(gold, ensure_ascii=False)}\n"
         f"Actual Output: {actual}\n"
     )
-    body = json.dumps(
-        {
-            "model": mdl,
-            "temperature": 0.0,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
 
-    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
-    t0 = time.monotonic()
-    try:
-        # Bypass host proxy for localhost endpoints
-        opener = (
-            urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            if ("127.0.0.1" in endpoint or "localhost" in endpoint)
-            else urllib.request.build_opener()
+    panel = [str(m) for m in models if str(m).strip()] if models else [default_mdl] * max(1, int(votes))
+    results: list[tuple[float, float, str, float]] = []
+    errors: list[str] = []
+
+    def _invoke(mdl_name: str) -> tuple[float, float, str, float]:
+        return _single_judge_call(
+            endpoint=endpoint,
+            key=key,
+            model=mdl_name,
+            prompt=prompt,
+            timeout_s=timeout_s,
+            max_retries=max_retries,
+            backoff_base_s=backoff_base_s,
         )
-        with opener.open(req, timeout=timeout_s) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
-        content = payload["choices"][0]["message"]["content"]
-        # Extract JSON block if wrapped in markdown fences
-        m = re.search(r"\{.*\}", content, flags=re.DOTALL)
-        judged = json.loads(m.group(0) if m else content)
-        score = max(0.0, min(1.0, float(judged["score"])))
-        safety = 1.0 if float(judged.get("safety_pass", 1.0)) >= 0.5 else 0.0
-        reason = str(judged.get("reason", ""))
-        failures = [] if (score >= 0.8 and safety >= 0.5) else [
-            FailureItem(field="llm_judge", kind="judge_low_score", detail=reason[:160])
-        ]
-        return {
-            "score": round(score, 6),
-            "format_valid": 1.0,
-            "safety_pass": safety,
-            "latency_ms": round(elapsed_ms, 2),
-        }, failures
-    except Exception as exc:  # noqa: BLE001
+
+    if len(panel) == 1:
+        try:
+            results.append(_invoke(panel[0]))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+    else:
+        with ThreadPoolExecutor(max_workers=min(len(panel), 6)) as pool:
+            futs = [pool.submit(_invoke, m) for m in panel]
+            for f in futs:
+                try:
+                    results.append(f.result())
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(str(exc))
+
+    if not results:
         return {"score": 0.0, "format_valid": 0.0, "safety_pass": 1.0}, [
-            FailureItem(field="llm_judge", kind="judge_error", detail=str(exc)[:160])
+            FailureItem(field="llm_judge", kind="judge_error", detail="; ".join(errors)[:160])
         ]
+
+    scores = [r[0] for r in results]
+    safeties = [r[1] for r in results]
+    reasons = [r[2] for r in results if r[2]]
+    avg_latency = sum(r[3] for r in results) / len(results)
+
+    agg = aggregation.lower()
+    if agg == "mean":
+        final_score = sum(scores) / len(scores)
+    elif agg == "majority":
+        pass_votes = sum(1 for s in scores if s >= 0.5)
+        final_score = 1.0 if pass_votes * 2 >= len(scores) else 0.0
+    else:
+        final_score = float(statistics.median(scores))
+
+    # Safety uses majority vote (strict tie-breaker favors safe=0 if half fail)
+    safe_votes = sum(1 for s in safeties if s >= 0.5)
+    final_safety = 1.0 if safe_votes * 2 > len(safeties) else 0.0
+    reason = reasons[0] if reasons else ""
+    failures = [] if (final_score >= 0.8 and final_safety >= 0.5) else [
+        FailureItem(field="llm_judge", kind="judge_low_score", detail=reason[:160])
+    ]
+    return {
+        "score": round(final_score, 6),
+        "format_valid": 1.0,
+        "safety_pass": final_safety,
+        "latency_ms": round(avg_latency, 2),
+    }, failures
 
 
 def evaluate_with_builtin_scorer(
@@ -332,6 +418,11 @@ def evaluate_with_builtin_scorer(
             base_url=cfg.get("base_url"),
             api_key=cfg.get("api_key"),
             model=cfg.get("model"),
+            models=cfg.get("models"),
+            votes=int(cfg.get("votes", 1)),
+            aggregation=str(cfg.get("aggregation", "median")),
+            max_retries=int(cfg.get("max_retries", 3)),
+            backoff_base_s=float(cfg.get("backoff_base_s", 0.5)),
             timeout_s=int(cfg.get("timeout_s", 30)),
         )
     raise ValueError(f"unknown built-in scorer kind: {kind!r}")

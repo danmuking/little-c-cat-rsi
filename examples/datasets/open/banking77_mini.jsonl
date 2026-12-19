@@ -1,0 +1,39 @@
+{"case_id": "b77-001", "group": "card_arrival", "input": "How do I locate my card?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-002", "group": "card_arrival", "input": "I still have not received my new card, I ordered over a week ago.", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-003", "group": "card_arrival", "input": "I ordered a card but it has not arrived. Help please!", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-004", "group": "card_arrival", "input": "Is there a way to know when my card will arrive?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-005", "group": "card_arrival", "input": "My card has not arrived yet.", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-006", "group": "card_arrival", "input": "When will I get my card?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-007", "group": "card_arrival", "input": "Do you know if there is a tracking number for the new card you sent me?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-008", "group": "card_arrival", "input": "i have not received my card", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-009", "group": "card_arrival", "input": "still waiting on that card", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-010", "group": "card_arrival", "input": "Is it normal to have to wait over a week for my new card?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-011", "group": "card_arrival", "input": "How do I track my card?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-012", "group": "card_arrival", "input": "How long does a card delivery take?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-013", "group": "card_arrival", "input": "I still don't have my card after 2 weeks.  What should I do?", "expected": "card_arrival", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-014", "group": "card_linking", "input": "Why won't my card show up on the app?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-015", "group": "card_linking", "input": "I would like to reactivate my card.", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-016", "group": "card_linking", "input": "Where do I link the new card?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-017", "group": "card_linking", "input": "I have received my card, can you help me put it in the app?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-018", "group": "card_linking", "input": "How do I link a card that I already have?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-019", "group": "card_linking", "input": "I received my new card, but I don't see it in the app anywhere.  What do I do?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-020", "group": "card_linking", "input": "How do I re-add a card to the app?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-021", "group": "card_linking", "input": "How do I add the card to my account?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-022", "group": "card_linking", "input": "Can I put my old card back into the system? I just found it/", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-023", "group": "card_linking", "input": "I have one of your cards already, how do I link it?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-024", "group": "card_linking", "input": "How do I link a new card?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-025", "group": "card_linking", "input": "Can I link an existing card?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-026", "group": "card_linking", "input": "How do I link one your card if I have one already?", "expected": "card_linking", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-027", "group": "exchange_rate", "input": "I need to know your exchange rates.", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-028", "group": "exchange_rate", "input": "What exchange rates do you offer?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-029", "group": "exchange_rate", "input": "How did you come up with your exchange rates?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-030", "group": "exchange_rate", "input": "Where do you guys acquire your exchange rate?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-031", "group": "exchange_rate", "input": "How do I find the exchange rate?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-032", "group": "exchange_rate", "input": "What are your international exchange rates?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-033", "group": "exchange_rate", "input": "How often do your exchange rates change", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-034", "group": "exchange_rate", "input": "Please advise what is the exchange rate", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-035", "group": "exchange_rate", "input": "How are exchange rates calculated?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-036", "group": "exchange_rate", "input": "what are exchange rates based on", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-037", "group": "exchange_rate", "input": "what are exchange rates", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-038", "group": "exchange_rate", "input": "What are the most current exchange rates?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}
+{"case_id": "b77-039", "group": "exchange_rate", "input": "Can you explain your exchange rate policy to me?", "expected": "exchange_rate", "source": "mteb/banking77 (CC-BY-4.0)"}

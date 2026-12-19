@@ -1,0 +1,40 @@
+{"case_id": "cs-001", "group": "billing", "input": "Please resend my March invoice PDF for order #90412.", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-002", "group": "billing", "input": "My credit card was charged twice for the Pro subscription today!", "expected": {"intent": "billing", "priority": "high", "requires_human": true}}
+{"case_id": "cs-003", "group": "billing", "input": "How do I update the VAT tax ID on our company receipts?", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-004", "group": "billing", "input": "I received a failed payment alert even though my card is valid.", "expected": {"intent": "billing", "priority": "high", "requires_human": true}}
+{"case_id": "cs-005", "group": "billing", "input": "Can we switch from monthly billing to annual invoicing?", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-006", "group": "billing", "input": "Why is there an extra $19.99 line item on my statement?", "expected": {"intent": "billing", "priority": "high", "requires_human": true}}
+{"case_id": "cs-007", "group": "billing", "input": "Download link for Q1 enterprise receipt expired.", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-008", "group": "billing", "input": "Do you accept wire transfers for invoices over $5000?", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-009", "group": "billing", "input": "Auto-renewal charged my expired corporate card and locked seats.", "expected": {"intent": "billing", "priority": "high", "requires_human": true}}
+{"case_id": "cs-010", "group": "billing", "input": "Where can I see my historical billing statements?", "expected": {"intent": "billing", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-011", "group": "refund", "input": "I want a full refund for order #7721, the item arrived broken.", "expected": {"intent": "refund", "priority": "high", "requires_human": true}}
+{"case_id": "cs-012", "group": "refund", "input": "How many business days does a refund take to reach Visa?", "expected": {"intent": "refund", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-013", "group": "refund", "input": "Cancel my order placed 10 minutes ago and refund my balance.", "expected": {"intent": "refund", "priority": "high", "requires_human": false}}
+{"case_id": "cs-014", "group": "refund", "input": "I returned the jacket last week via FedEx, where is my money?", "expected": {"intent": "refund", "priority": "high", "requires_human": true}}
+{"case_id": "cs-015", "group": "refund", "input": "Are digital gift cards eligible for a 7-day return refund?", "expected": {"intent": "refund", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-016", "group": "refund", "input": "Partial refund amount is $25 short of what was promised.", "expected": {"intent": "refund", "priority": "high", "requires_human": true}}
+{"case_id": "cs-017", "group": "refund", "input": "Can I get store credit instead of a card refund?", "expected": {"intent": "refund", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-018", "group": "refund", "input": "Accidental annual upgrade—please reverse and refund immediately.", "expected": {"intent": "refund", "priority": "high", "requires_human": true}}
+{"case_id": "cs-019", "group": "refund", "input": "What is the return shipping label policy for defective goods?", "expected": {"intent": "refund", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-020", "group": "refund", "input": "My refund status says completed but bank shows nothing after 14 days.", "expected": {"intent": "refund", "priority": "high", "requires_human": true}}
+{"case_id": "cs-021", "group": "shipping", "input": "Tracking number 1Z999AA101 has been stuck in Memphis for 5 days.", "expected": {"intent": "shipping", "priority": "high", "requires_human": true}}
+{"case_id": "cs-022", "group": "shipping", "input": "Can I change the delivery address before the parcel ships?", "expected": {"intent": "shipping", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-023", "group": "shipping", "input": "Package marked delivered but nothing is at my front door!", "expected": {"intent": "shipping", "priority": "high", "requires_human": true}}
+{"case_id": "cs-024", "group": "shipping", "input": "Do you offer express 2-day shipping to Canada?", "expected": {"intent": "shipping", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-025", "group": "shipping", "input": "Only 1 of 3 boxes from order #5510 arrived today.", "expected": {"intent": "shipping", "priority": "high", "requires_human": true}}
+{"case_id": "cs-026", "group": "shipping", "input": "When is the cutoff time for same-day warehouse dispatch?", "expected": {"intent": "shipping", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-027", "group": "shipping", "input": "Customs is holding my international shipment and needs a commercial invoice.", "expected": {"intent": "shipping", "priority": "high", "requires_human": true}}
+{"case_id": "cs-028", "group": "shipping", "input": "How do I schedule a weekend delivery window?", "expected": {"intent": "shipping", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-029", "group": "shipping", "input": "Courier damaged the outer box and refused inspection.", "expected": {"intent": "shipping", "priority": "high", "requires_human": true}}
+{"case_id": "cs-030", "group": "shipping", "input": "Where can I view live carrier tracking updates?", "expected": {"intent": "shipping", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-031", "group": "account", "input": "I lost my 2FA authenticator phone and cannot sign in.", "expected": {"intent": "account", "priority": "high", "requires_human": true}}
+{"case_id": "cs-032", "group": "account", "input": "How do I reset my login password?", "expected": {"intent": "account", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-033", "group": "account", "input": "Suspicious login detected from an unknown IP—lock my account now!", "expected": {"intent": "account", "priority": "high", "requires_human": true}}
+{"case_id": "cs-034", "group": "account", "input": "Can I merge two workspace accounts under one SSO domain?", "expected": {"intent": "account", "priority": "normal", "requires_human": true}}
+{"case_id": "cs-035", "group": "account", "input": "How do I rotate my personal API access token?", "expected": {"intent": "account", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-036", "group": "account", "input": "My organization admin left the company; we need ownership transfer.", "expected": {"intent": "account", "priority": "high", "requires_human": true}}
+{"case_id": "cs-037", "group": "account", "input": "Where do I update my notification email preferences?", "expected": {"intent": "account", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-038", "group": "account", "input": "Please permanently delete my account and export GDPR data.", "expected": {"intent": "account", "priority": "high", "requires_human": true}}
+{"case_id": "cs-039", "group": "account", "input": "How do I invite a new team member with read-only permissions?", "expected": {"intent": "account", "priority": "normal", "requires_human": false}}
+{"case_id": "cs-040", "group": "account", "input": "Account suspended without notice after API traffic spike.", "expected": {"intent": "account", "priority": "high", "requires_human": true}}

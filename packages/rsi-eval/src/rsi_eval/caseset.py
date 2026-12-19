@@ -50,12 +50,14 @@ class JsonlCaseSet:
             if weight <= 0:
                 raise ValueError(f"weight must be positive for case {cid}: {weight}")
 
+            raw_input = row.get("input", {})
+            raw_gold = row.get("gold", row.get("expected", {}))
             cases.append(
                 Case(
                     case_id=cid,
                     group=group,
-                    input=dict(row.get("input", {})),
-                    gold=dict(row.get("gold", {})),
+                    input=dict(raw_input) if isinstance(raw_input, dict) else raw_input,
+                    gold=dict(raw_gold) if isinstance(raw_gold, dict) else raw_gold,
                     weight=weight,
                 )
             )
