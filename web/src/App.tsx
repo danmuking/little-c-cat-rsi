@@ -90,7 +90,7 @@ export default function App() {
   const [feedback, setFeedback] = useState<FeedbackPayload>({ items: [], versions: [] });
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
-  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(true);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [decisionFilter, setDecisionFilter] = useState<string>("");
@@ -385,7 +385,9 @@ export default function App() {
   const latestRound = rounds.length > 0 ? rounds[rounds.length - 1] : null;
 
   return (
-    <div className="bench-shell">
+    <div className={`workspace-frame ${copilotOpen ? "has-agent-dock" : ""}`}>
+      <div className="workspace-main">
+        <div className="bench-shell">
       {/* Top Instrument Rail */}
       <header className="rail">
         <div className="rail-brand">
@@ -435,9 +437,12 @@ export default function App() {
             新建评测
           </button>
 
-          <button className={`ctrl-btn ${copilotOpen ? "is-active" : ""}`} onClick={() => setCopilotOpen(true)}>
+          <button
+            className={`ctrl-btn ${copilotOpen ? "is-active" : ""}`}
+            onClick={() => setCopilotOpen((v) => !v)}
+          >
             <IconSpark size={14} />
-            AI 副驾驶
+            {copilotOpen ? "隐藏 Agent" : "展开 Agent"}
           </button>
 
           <button
@@ -599,16 +604,6 @@ export default function App() {
         />
       )}
 
-      <CopilotDrawer
-        open={copilotOpen}
-        demoMode={demoMode}
-        onClose={() => setCopilotOpen(false)}
-        onExecuted={(msg) => {
-          notify(msg);
-          loadAll();
-        }}
-      />
-
       <ConfigModal
         open={configOpen}
         demoMode={demoMode}
@@ -645,6 +640,21 @@ export default function App() {
         onClose={() => {
           setDrawerDetail(null);
           setDrawerLoading(false);
+        }}
+      />
+        </div>
+      </div>
+
+      <CopilotDrawer
+        open={copilotOpen}
+        demoMode={demoMode}
+        adapterName={overview?.adapter}
+        championRound={overview?.champion_round}
+        jobRunning={Boolean(job?.running)}
+        onClose={() => setCopilotOpen(false)}
+        onExecuted={(msg) => {
+          notify(msg);
+          loadAll();
         }}
       />
     </div>

@@ -94,10 +94,95 @@ input {
    Layout Shell & Top Instrument Rail
    ========================================================================== */
 
+.workspace-frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.workspace-frame.has-agent-dock {
+  grid-template-columns: minmax(0, 1fr) 400px;
+}
+
+.workspace-main {
+  min-width: 0;
+}
+
 .bench-shell {
-  max-width: 1320px;
+  max-width: 1280px;
   margin: 0 auto;
   padding: 0 24px 72px;
+}
+
+.agent-dock {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  border-left: 1px solid var(--rule);
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.16);
+  z-index: 30;
+}
+
+.agent-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface-well);
+}
+
+.agent-dock-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.agent-dock-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px 8px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.agent-dock-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-dock-composer {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--rule);
+  background: var(--surface-well);
+}
+
+@media (max-width: 1140px) {
+  .workspace-frame.has-agent-dock {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-dock {
+    position: fixed;
+    right: 0;
+    top: 0;
+    width: min(420px, 94vw);
+    z-index: 60;
+  }
 }
 
 .rail {

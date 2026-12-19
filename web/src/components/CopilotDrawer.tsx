@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { IconClose, IconSpark } from "../icons";
 import type { CopilotAction, CopilotReply } from "../types";
 
@@ -12,26 +12,44 @@ interface ChatTurn {
 interface Props {
   open: boolean;
   demoMode: boolean;
+  adapterName?: string;
+  championRound?: string | null;
+  jobRunning?: boolean;
   onClose: () => void;
   onExecuted: (msg: string) => void;
 }
 
 const QUICK_PROMPTS = [
-  "分析当前演进瓶颈和 Overseer 告警",
-  "帮我发布当前冠军上线",
-  "合并收件箱里的线上 Badcase 回流数据",
-  "添加约束：输出 JSON 禁止修改已有字段名",
+  { label: "诊断演进瓶颈", text: "分析当前演进瓶颈和 Overseer 告警" },
+  { label: "发布冠军上线", text: "帮我发布当前冠军上线" },
+  { label: "合并回流 Badcase", text: "合并收件箱里的线上 Badcase 回流数据" },
+  { label: "添加业务约束", text: "添加约束：输出 JSON 禁止修改已有字段名" },
 ];
 
-export const CopilotDrawer: React.FC<Props> = ({ open, demoMode, onClose, onExecuted }) => {
+export const CopilotDrawer: React.FC<Props> = ({
+  open,
+  demoMode,
+  adapterName,
+  championRound,
+  jobRunning,
+  onClose,
+  onExecuted,
+}) => {
   const [turns, setTurns] = useState<ChatTurn[]>([
     {
       role: "assistant",
-      text: "我是内置 RSI 副驾驶（复用与对外 MCP 相同的工具层）。你可以让我分析能力切片瓶颈、解释 Overseer 告警、注入业务约束、否决轮次或发布托管版本——所有写操作都会先给你确认卡片。",
+      text: "欢迎来到 Agent 优先控制面。我已直接挂载当前项目的 MCP 工具层，你可以用自然语言让我诊断切片瓶颈、锁定核心文件、否决异常轮次、合并线上回流或发布托管版本（写操作前都会弹出确认卡）。",
     },
   ]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [turns, sending]);
 
   if (!open) return null;
 
@@ -95,93 +113,107 @@ export const CopilotDrawer: React.FC<Props> = ({ open, demoMode, onClose, onExec
       ...prev,
       { role: "assistant", text: `已执行「${act.label}」：\n${JSON.stringify(data.result, null, 2)}` },
     ]);
-    onExecuted(`副驾驶已执行：${act.label}`);
+    onExecuted(`Agent 已执行：${act.label}`);
   };
 
   return (
-    <div className="drawer-mask" onClick={onClose} role="dialog" aria-modal="true">
-      <div className="drawer-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <IconSpark size={16} />
-            <strong style={{ fontSize: 15 }}>RSI 内置 AI 副驾驶（MCP Tool 驱动）</strong>
-          </div>
-          <button className="ctrl-btn" onClick={onClose}>
-            <IconClose size={15} />
-            关闭
-          </button>
+    <aside className="agent-dock" aria-label="RSI Agent 主控台">
+      <div className="agent-dock-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="live-dot" style={{ background: "var(--signal-active)" }} />
+          <IconSpark size={15} />
+          <strong style={{ fontSize: 14 }}>RSI Agent 主控台</strong>
         </div>
-
-        <div className="drawer-content" style={{ gap: 12 }}>
-          <div className="filter-row">
-            {QUICK_PROMPTS.map((qp) => (
-              <button key={qp} className="filter-chip" onClick={() => sendMessage(qp)}>
-                {qp}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-            {turns.map((t, idx) => (
-              <div
-                key={idx}
-                className="panel"
-                style={{
-                  padding: "11px 14px",
-                  background: t.role === "user" ? "var(--signal-active-soft)" : "var(--surface-well)",
-                  borderColor: t.role === "user" ? "rgba(56, 217, 169, 0.35)" : "var(--rule)",
-                }}
-              >
-                <div className="cell-label" style={{ marginBottom: 4 }}>
-                  {t.role === "user" ? "你" : "RSI Copilot"}
-                </div>
-                <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{t.text}</div>
-
-                {t.traces && t.traces.length > 0 && (
-                  <div className="mono" style={{ marginTop: 8, fontSize: 11, color: "var(--ink-muted)" }}>
-                    已调只读工具：{t.traces.map((tr) => `${tr.tool}(${tr.summary})`).join(" | ")}
-                  </div>
-                )}
-
-                {t.actions && t.actions.length > 0 && (
-                  <div className="directive-stack" style={{ marginTop: 10 }}>
-                    {t.actions.map((act, aIdx) => (
-                      <div key={aIdx} className="directive-row">
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                          <strong style={{ fontSize: 12.5 }}>{act.label}</strong>
-                          <button className="action-primary" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => executeAction(act)}>
-                            确认执行
-                          </button>
-                        </div>
-                        <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{act.summary}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendMessage(input);
-            }}
-            style={{ display: "flex", gap: 8, paddingTop: 8, borderTop: "1px solid var(--rule)" }}
-          >
-            <input
-              className="field-input"
-              style={{ flex: 1 }}
-              placeholder="输入指令，例如：分析瓶颈 / 锁定 artifact/core.py / 发布上线..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            <button type="submit" className="action-primary" disabled={sending}>
-              {sending ? "思考中" : "发送"}
-            </button>
-          </form>
-        </div>
+        <button className="ctrl-btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="收起右侧 Agent 面板">
+          <IconClose size={13} />
+          收起
+        </button>
       </div>
-    </div>
+
+      <div className="agent-dock-context mono">
+        <span className="pill" style={{ fontSize: 11 }}>{adapterName || "未连接"}</span>
+        <span className="pill" style={{ fontSize: 11 }}>冠军 {championRound || "—"}</span>
+        <span className={`pill ${jobRunning ? "promote" : ""}`} style={{ fontSize: 11 }}>
+          {jobRunning ? "演进运行中" : demoMode ? "演示模式" : "MCP 就绪"}
+        </span>
+      </div>
+
+      <div className="agent-dock-prompts">
+        {QUICK_PROMPTS.map((qp) => (
+          <button key={qp.label} className="filter-chip" style={{ fontSize: 11.5 }} onClick={() => sendMessage(qp.text)}>
+            {qp.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="agent-dock-messages" ref={scrollRef}>
+        {turns.map((t, idx) => (
+          <div
+            key={idx}
+            className="panel"
+            style={{
+              padding: "10px 12px",
+              background: t.role === "user" ? "var(--signal-active-soft)" : "var(--surface-well)",
+              borderColor: t.role === "user" ? "rgba(56, 217, 169, 0.35)" : "var(--rule)",
+            }}
+          >
+            <div className="cell-label" style={{ marginBottom: 4 }}>
+              {t.role === "user" ? "你" : "RSI Agent"}
+            </div>
+            <div style={{ fontSize: 12.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{t.text}</div>
+
+            {t.traces && t.traces.length > 0 && (
+              <div className="mono" style={{ marginTop: 8, fontSize: 10.5, color: "var(--ink-muted)" }}>
+                MCP 调用：{t.traces.map((tr) => `${tr.tool}(${tr.summary})`).join(" · ")}
+              </div>
+            )}
+
+            {t.actions && t.actions.length > 0 && (
+              <div className="directive-stack" style={{ marginTop: 8 }}>
+                {t.actions.map((act, aIdx) => (
+                  <div key={aIdx} className="directive-row">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <strong style={{ fontSize: 12 }}>{act.label}</strong>
+                      <button
+                        className="action-primary"
+                        style={{ padding: "4px 10px", fontSize: 11.5 }}
+                        onClick={() => executeAction(act)}
+                      >
+                        确认执行
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>{act.summary}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        {sending && (
+          <div className="panel-note mono" style={{ fontSize: 11.5 }}>
+            正在调用 MCP 工具分析中...
+          </div>
+        )}
+      </div>
+
+      <form
+        className="agent-dock-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          sendMessage(input);
+        }}
+      >
+        <input
+          className="field-input"
+          style={{ flex: 1, minWidth: 0 }}
+          placeholder="直接下达指令：分析瓶颈 / 锁定文件 / 发布上线..."
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <button type="submit" className="action-primary" style={{ padding: "6px 12px" }} disabled={sending}>
+          {sending ? "..." : "发送"}
+        </button>
+      </form>
+    </aside>
   );
 };
