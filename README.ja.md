@@ -3,9 +3,10 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | **日本語**
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-127%20passed-38d9a9)](tests/unit)
+[![Tests](https://img.shields.io/badge/tests-152%20passed-38d9a9)](tests/unit)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-7da6ff)](packages/rsi-core/src/rsi/mcp/server.py)
 [![OpenAI Compatible](https://img.shields.io/badge/Serving-OpenAI%20API-f5b74f)](packages/rsi-core/src/rsi/hosting/manager.py)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/danmuking)
 
 業務非依存で本番運用に対応した **再帰的自己改善（RSI）コントロールプレーン & 評価プラットフォーム**。
 
@@ -88,7 +89,20 @@ uv run rsi host --adapter adapters/my_biz --publish
 | `rsi serve` / `rsi mcp` | Web Observatory + API 起動、または stdio MCP サーバー起動 |
 
 ```bash
-uv run pytest tests/unit/ -v   # 127 件の高速ユニットテスト
+uv run pytest tests/unit/ -v   # 152 件の高速ユニットテスト
 ```
 
 </details>
+
+---
+
+## スポンサー & 支援
+
+`little-c-cat-rsi` が開発・評価の効率化に役立った場合は、継続的なメンテナンスをご支援いただけると嬉しいです：
+
+- **GitHub Sponsors**：[github.com/sponsors/danmuking](https://github.com/sponsors/danmuking)
+- **Buy Me a Coffee**：[buymeacoffee.com/danmuking](https://buymeacoffee.com/danmuking) *（プレースホルダー）*
+- **Ko-fi**：[ko-fi.com/danmuking](https://ko-fi.com/danmuking) *（プレースホルダー）*
+- **Afdian (愛発電)**：[afdian.com/a/danmuking](https://afdian.com/a/danmuking) *（プレースホルダー）*
+
+リポジトリへの **Star** や Issue・PR の投稿も大きな励みになります！

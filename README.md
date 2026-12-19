@@ -3,9 +3,10 @@
 **English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-127%20passed-38d9a9)](tests/unit)
+[![Tests](https://img.shields.io/badge/tests-152%20passed-38d9a9)](tests/unit)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-7da6ff)](packages/rsi-core/src/rsi/mcp/server.py)
 [![OpenAI Compatible](https://img.shields.io/badge/Serving-OpenAI%20API-f5b74f)](packages/rsi-core/src/rsi/hosting/manager.py)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/danmuking)
 
 A business-agnostic, production-ready **Recursive Self-Improvement (RSI) Control Plane & Evaluation Platform**.
 
@@ -88,7 +89,20 @@ uv run rsi host --adapter adapters/my_biz --publish
 | `rsi serve` / `rsi mcp` | Launch Web Observatory + APIs, or start stdio MCP server |
 
 ```bash
-uv run pytest tests/unit/ -v   # 127 fast unit tests
+uv run pytest tests/unit/ -v   # 152 fast unit tests
 ```
 
 </details>
+
+---
+
+## Support & Sponsorship
+
+If `little-c-cat-rsi` helps your team ship more reliable agents or saves you engineering time, consider supporting its ongoing development:
+
+- **GitHub Sponsors**: [github.com/sponsors/danmuking](https://github.com/sponsors/danmuking)
+- **Buy Me a Coffee**: [buymeacoffee.com/danmuking](https://buymeacoffee.com/danmuking) *(placeholder — update link)*
+- **Ko-fi**: [ko-fi.com/danmuking](https://ko-fi.com/danmuking) *(placeholder — update link)*
+- **Afdian (爱发电)**: [afdian.com/a/danmuking](https://afdian.com/a/danmuking) *(placeholder — update link)*
+
+Starring the repository and sharing issues/PRs are also hugely appreciated!

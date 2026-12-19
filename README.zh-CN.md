@@ -3,9 +3,10 @@
 [English](README.md) | **简体中文** | [日本語](README.ja.md)
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-127%20passed-38d9a9)](tests/unit)
+[![Tests](https://img.shields.io/badge/tests-152%20passed-38d9a9)](tests/unit)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-7da6ff)](packages/rsi-core/src/rsi/mcp/server.py)
 [![OpenAI Compatible](https://img.shields.io/badge/Serving-OpenAI%20API-f5b74f)](packages/rsi-core/src/rsi/hosting/manager.py)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/danmuking)
 
 业务无关、面向生产落地的 **递归自我改进（RSI）控制面与评测平台**。
 
@@ -88,7 +89,20 @@ uv run rsi host --adapter adapters/my_biz --publish
 | `rsi serve` / `rsi mcp` | 启动 Web 观测台与 API，或启动 stdio MCP Server |
 
 ```bash
-uv run pytest tests/unit/ -v   # 运行全部 127 个单元测试
+uv run pytest tests/unit/ -v   # 运行全部 152 个单元测试
 ```
 
 </details>
+
+---
+
+## 赞助支持
+
+如果 `little-c-cat-rsi` 帮你节省了评测与迭代成本，欢迎请作者喝杯咖啡，支持项目持续维护与进化：
+
+- **GitHub Sponsors**：[github.com/sponsors/danmuking](https://github.com/sponsors/danmuking)
+- **爱发电 (Afdian)**：[afdian.com/a/danmuking](https://afdian.com/a/danmuking) *（占位链接，可替换为你的实际主页）*
+- **Buy Me a Coffee**：[buymeacoffee.com/danmuking](https://buymeacoffee.com/danmuking) *（占位链接）*
+- **Ko-fi**：[ko-fi.com/danmuking](https://ko-fi.com/danmuking) *（占位链接）*
+
+点一个 **Star**、提交 Issue 或 PR 同样是对开源项目最好的鼓励！
